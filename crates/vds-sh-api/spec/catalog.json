@@ -1,0 +1,388 @@
+{
+  "apis": {
+    "billmgr": "https://my.vds.sh",
+    "vm": "https://pevek.vds.sh"
+  },
+  "funcs": [
+    {
+      "api": "billmgr",
+      "name": "logon",
+      "method": "POST",
+      "path": "/billmgr",
+      "params": [
+        {
+          "name": "username",
+          "location": "form",
+          "required": true,
+          "description": "Cabinet login"
+        },
+        {
+          "name": "password",
+          "location": "form",
+          "required": true,
+          "description": "Cabinet password"
+        }
+      ],
+      "description": "Log in to the billing panel; the session lives in cookies. Internal: used by the client, not a tool."
+    },
+    {
+      "api": "billmgr",
+      "name": "vds",
+      "method": "GET",
+      "path": "/billmgr",
+      "params": [
+        {
+          "name": "p_num",
+          "location": "query",
+          "required": false,
+          "description": "Page number of the server list"
+        }
+      ],
+      "description": "List of VDS services: id, name (domain), IP, OS template, tariff, datacenter, status, cost, expiry. Fields captured: id, domain, ip, ostempl, status, item_status, cost, currency_str, expiredate, datacentername, pricelist."
+    },
+    {
+      "api": "billmgr",
+      "name": "vds.edit",
+      "method": "GET",
+      "path": "/billmgr",
+      "params": [
+        {
+          "name": "elid",
+          "location": "query",
+          "required": true,
+          "description": "Server id from the vds list"
+        }
+      ],
+      "description": "Server card form in the billing panel."
+    },
+    {
+      "api": "billmgr",
+      "name": "gotoserver",
+      "method": "GET",
+      "path": "/billmgr",
+      "params": [
+        {
+          "name": "elid",
+          "location": "query",
+          "required": true,
+          "description": "Server id from the vds list"
+        },
+        {
+          "name": "newwindow",
+          "location": "query",
+          "required": false,
+          "description": "Always yes: the panel opens in a new window"
+        }
+      ],
+      "description": "Returns a redirect to the VM management panel with a session token. Internal: the client follows it to open a VM panel session; not a tool. Captured: func=gotoserver redirects 302 to the panel host with a token parameter."
+    },
+    {
+      "api": "billmgr",
+      "name": "payment",
+      "method": "GET",
+      "path": "/billmgr",
+      "params": [
+        {
+          "name": "p_num",
+          "location": "query",
+          "required": false,
+          "description": "Page number of the payment history"
+        }
+      ],
+      "description": "Payment history of the account. Companion function: payment.filter (list filter)."
+    },
+    {
+      "api": "billmgr",
+      "name": "payment.add",
+      "method": "POST",
+      "path": "/billmgr",
+      "params": [
+        {
+          "name": "plid",
+          "location": "form",
+          "required": true,
+          "description": "Payment method id from the payment.add.method list"
+        }
+      ],
+      "description": "Create a balance top-up for the chosen payment method and get a payment link. Companion function captured: payment.add.method (method selection page)."
+    },
+    {
+      "api": "billmgr",
+      "name": "order",
+      "method": "GET",
+      "path": "/billmgr",
+      "params": [],
+      "description": "List of tariff plans available for ordering."
+    },
+    {
+      "api": "billmgr",
+      "name": "vds.order",
+      "method": "POST",
+      "path": "/billmgr",
+      "params": [
+        {
+          "name": "plid",
+          "location": "form",
+          "required": true,
+          "description": "Tariff plan id from the order list"
+        }
+      ],
+      "description": "Order a new VDS server on the tariff plan."
+    },
+    {
+      "api": "billmgr",
+      "name": "v2.vds.order.param",
+      "method": "GET",
+      "path": "/billmgr",
+      "params": [
+        {
+          "name": "plid",
+          "location": "query",
+          "required": true,
+          "description": "Tariff plan id"
+        }
+      ],
+      "description": "Order form parameters for the tariff: datacenter, periods, labels. Captured params: hide_fperiod, hide_flabel, datacenter, fperiod, flabel, period_<id>, keyvalue."
+    },
+    {
+      "api": "billmgr",
+      "name": "service.history",
+      "method": "GET",
+      "path": "/billmgr",
+      "params": [
+        {
+          "name": "elid",
+          "location": "query",
+          "required": true,
+          "description": "Server id from the vds list"
+        }
+      ],
+      "description": "Service history of a server (charges and events)."
+    },
+    {
+      "api": "billmgr",
+      "name": "service.ip",
+      "method": "GET",
+      "path": "/billmgr",
+      "params": [
+        {
+          "name": "elid",
+          "location": "query",
+          "required": true,
+          "description": "Server id from the vds list"
+        }
+      ],
+      "description": "IP addresses of a server."
+    },
+    {
+      "api": "billmgr",
+      "name": "vds.delete",
+      "method": "POST",
+      "path": "/billmgr",
+      "params": [
+        {
+          "name": "elid",
+          "location": "form",
+          "required": true,
+          "description": "Server id from the vds list"
+        }
+      ],
+      "description": "Delete the VDS service. Captured confirm dialog: ATTENTION with Ok and Cancel; the deletion posts this function with the confirm flag."
+    },
+    {
+      "api": "vm",
+      "name": "vm.list",
+      "method": "GET",
+      "path": "/virtual_machines",
+      "params": [
+        {
+          "name": "elid",
+          "location": "query",
+          "required": true,
+          "description": "Billing server id; the client uses it to open the VM panel session"
+        }
+      ],
+      "description": "List of virtual machines in the VM panel: uuid, hostname, IP, OS, location, status. The uuid is required by the other vm.* tools."
+    },
+    {
+      "api": "vm",
+      "name": "vm.card",
+      "method": "GET",
+      "path": "/virtual_machines/{uuid}",
+      "params": [
+        {
+          "name": "elid",
+          "location": "query",
+          "required": true,
+          "description": "Billing server id; the client uses it to open the VM panel session"
+        },
+        {
+          "name": "uuid",
+          "location": "path",
+          "required": true,
+          "description": "Machine uuid from vm.list"
+        }
+      ],
+      "description": "One virtual machine: status, template, custom ISO, rescue mode."
+    },
+    {
+      "api": "vm",
+      "name": "vm.restart",
+      "method": "POST",
+      "path": "/virtual_machines/{uuid}/restart",
+      "params": [
+        {
+          "name": "elid",
+          "location": "query",
+          "required": true,
+          "description": "Billing server id; the client uses it to open the VM panel session"
+        },
+        {
+          "name": "uuid",
+          "location": "path",
+          "required": true,
+          "description": "Machine uuid from vm.list"
+        }
+      ],
+      "description": "Restart the machine. The panel executes it immediately without a confirmation dialog (captured live)."
+    },
+    {
+      "api": "vm",
+      "name": "vm.shutdown-acpi",
+      "method": "POST",
+      "path": "/virtual_machines/{uuid}/shutdown/acpi",
+      "params": [
+        {
+          "name": "elid",
+          "location": "query",
+          "required": true,
+          "description": "Billing server id; the client uses it to open the VM panel session"
+        },
+        {
+          "name": "uuid",
+          "location": "path",
+          "required": true,
+          "description": "Machine uuid from vm.list"
+        }
+      ],
+      "description": "Graceful ACPI shutdown of the machine."
+    },
+    {
+      "api": "vm",
+      "name": "vm.shutdown-quick",
+      "method": "POST",
+      "path": "/virtual_machines/{uuid}/shutdown/quick",
+      "params": [
+        {
+          "name": "elid",
+          "location": "query",
+          "required": true,
+          "description": "Billing server id; the client uses it to open the VM panel session"
+        },
+        {
+          "name": "uuid",
+          "location": "path",
+          "required": true,
+          "description": "Machine uuid from vm.list"
+        }
+      ],
+      "description": "Quick (hard) shutdown of the machine."
+    },
+    {
+      "api": "vm",
+      "name": "vm.rescue",
+      "method": "POST",
+      "path": "/virtual_machines/{uuid}/toggle/rescue",
+      "params": [
+        {
+          "name": "elid",
+          "location": "query",
+          "required": true,
+          "description": "Billing server id; the client uses it to open the VM panel session"
+        },
+        {
+          "name": "uuid",
+          "location": "path",
+          "required": true,
+          "description": "Machine uuid from vm.list"
+        }
+      ],
+      "description": "Toggle rescue mode of the machine."
+    },
+    {
+      "api": "vm",
+      "name": "vm.reinstall",
+      "method": "POST",
+      "path": "/virtual_machines/{uuid}/reinstall",
+      "params": [
+        {
+          "name": "elid",
+          "location": "query",
+          "required": true,
+          "description": "Billing server id; the client uses it to open the VM panel session"
+        },
+        {
+          "name": "uuid",
+          "location": "path",
+          "required": true,
+          "description": "Machine uuid from vm.list"
+        },
+        {
+          "name": "template",
+          "location": "body",
+          "required": true,
+          "description": "OS template for the reinstall"
+        }
+      ],
+      "description": "Reinstall the operating system; deletes all data irrecoverably (panel warning captured in the UI bundle)."
+    },
+    {
+      "api": "vm",
+      "name": "vm.events",
+      "method": "GET",
+      "path": "/virtual_machines/{uuid}/events",
+      "params": [
+        {
+          "name": "elid",
+          "location": "query",
+          "required": true,
+          "description": "Billing server id; the client uses it to open the VM panel session"
+        },
+        {
+          "name": "uuid",
+          "location": "path",
+          "required": true,
+          "description": "Machine uuid from vm.list"
+        }
+      ],
+      "description": "Event log of the machine."
+    },
+    {
+      "api": "vm",
+      "name": "vm.metrics",
+      "method": "GET",
+      "path": "/virtual_machines/{uuid}/metrics",
+      "params": [
+        {
+          "name": "elid",
+          "location": "query",
+          "required": true,
+          "description": "Billing server id; the client uses it to open the VM panel session"
+        },
+        {
+          "name": "uuid",
+          "location": "path",
+          "required": true,
+          "description": "Machine uuid from vm.list"
+        },
+        {
+          "name": "timeframe",
+          "location": "query",
+          "required": false,
+          "description": "Metrics timeframe"
+        }
+      ],
+      "description": "Resource metrics of the machine."
+    }
+  ]
+}

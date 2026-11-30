@@ -1,0 +1,165 @@
+{
+  "toolsets": [
+    {
+      "slug": "servers",
+      "description": "VDS servers: billing list and card, VM panel card, power operations, rescue, reinstall"
+    },
+    {
+      "slug": "billing",
+      "description": "Billing: payments history, balance top-up"
+    },
+    {
+      "slug": "orders",
+      "description": "Orders: tariff plans, order parameters and new server order"
+    }
+  ],
+  "operations": [
+    {
+      "func": "logon",
+      "toolset": null,
+      "access": "internal",
+      "confirm": false,
+      "summary": "Log in to the billing panel and open a session"
+    },
+    {
+      "func": "gotoserver",
+      "toolset": null,
+      "access": "internal",
+      "confirm": false,
+      "summary": "Open a VM panel session for a server"
+    },
+    {
+      "func": "vds",
+      "toolset": "servers",
+      "access": "read",
+      "confirm": false,
+      "summary": "List VDS services in the billing panel"
+    },
+    {
+      "func": "vds.edit",
+      "toolset": "servers",
+      "access": "read",
+      "confirm": false,
+      "summary": "Show the billing card of a VDS server"
+    },
+    {
+      "func": "service.history",
+      "toolset": "servers",
+      "access": "read",
+      "confirm": false,
+      "summary": "Show the service history of a VDS server"
+    },
+    {
+      "func": "service.ip",
+      "toolset": "servers",
+      "access": "read",
+      "confirm": false,
+      "summary": "Show the IP addresses of a VDS server"
+    },
+    {
+      "func": "vds.delete",
+      "toolset": "servers",
+      "access": "destructive",
+      "confirm": true,
+      "summary": "Delete a VDS service in the billing panel"
+    },
+    {
+      "func": "vm.list",
+      "toolset": "servers",
+      "access": "read",
+      "confirm": false,
+      "summary": "List virtual machines in the VM panel with uuids"
+    },
+    {
+      "func": "vm.card",
+      "toolset": "servers",
+      "access": "read",
+      "confirm": false,
+      "summary": "Show a virtual machine: status, template, ISO, rescue mode"
+    },
+    {
+      "func": "vm.events",
+      "toolset": "servers",
+      "access": "read",
+      "confirm": false,
+      "summary": "Show the event log of a virtual machine"
+    },
+    {
+      "func": "vm.metrics",
+      "toolset": "servers",
+      "access": "read",
+      "confirm": false,
+      "summary": "Show resource metrics of a virtual machine"
+    },
+    {
+      "func": "vm.restart",
+      "toolset": "servers",
+      "access": "write",
+      "confirm": false,
+      "summary": "Restart a virtual machine"
+    },
+    {
+      "func": "vm.shutdown-acpi",
+      "toolset": "servers",
+      "access": "write",
+      "confirm": false,
+      "summary": "Graceful ACPI shutdown of a virtual machine"
+    },
+    {
+      "func": "vm.shutdown-quick",
+      "toolset": "servers",
+      "access": "write",
+      "confirm": false,
+      "summary": "Quick (hard) shutdown of a virtual machine"
+    },
+    {
+      "func": "vm.rescue",
+      "toolset": "servers",
+      "access": "write",
+      "confirm": false,
+      "summary": "Toggle rescue mode of a virtual machine"
+    },
+    {
+      "func": "vm.reinstall",
+      "toolset": "servers",
+      "access": "destructive",
+      "confirm": true,
+      "summary": "Reinstall the operating system of a virtual machine"
+    },
+    {
+      "func": "payment",
+      "toolset": "billing",
+      "access": "read",
+      "confirm": false,
+      "summary": "List payments with pagination"
+    },
+    {
+      "func": "payment.add",
+      "toolset": "billing",
+      "access": "write",
+      "confirm": false,
+      "summary": "Create a balance top-up and get a payment link"
+    },
+    {
+      "func": "order",
+      "toolset": "orders",
+      "access": "read",
+      "confirm": false,
+      "summary": "List tariff plans available for ordering"
+    },
+    {
+      "func": "v2.vds.order.param",
+      "toolset": "orders",
+      "access": "read",
+      "confirm": false,
+      "summary": "Show order form parameters of a tariff plan"
+    },
+    {
+      "func": "vds.order",
+      "toolset": "orders",
+      "access": "write",
+      "confirm": false,
+      "summary": "Order a new VDS server on a tariff plan"
+    }
+  ]
+}
