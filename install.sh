@@ -23,6 +23,10 @@ BIN_NAME="vds-sh-mcp"
 # release first. Filled in by the release pipeline; keep the markers.
 # @@RELEASES_BEGIN@@
 RELEASES='
+v0.2.1 vds-sh-mcp-v0.2.1-macos-universal.tar.gz c88fcd8c1c7cf1ae052ee30e19ddda09e00c9b60624ec16dbb86add63a27f5b4 https://github.com/filipov-dev/vds-sh-mcp/releases/download/v0.2.1/vds-sh-mcp-v0.2.1-macos-universal.tar.gz
+v0.2.1 vds-sh-mcp-v0.2.1-linux-x86_64.tar.gz 2a3623a5179f9730e59377ebdaf8a334b92b4619f7bd7f030b2a454787fdb6b0 https://github.com/filipov-dev/vds-sh-mcp/releases/download/v0.2.1/vds-sh-mcp-v0.2.1-linux-x86_64.tar.gz
+v0.2.1 vds-sh-mcp-v0.2.1-linux-aarch64.tar.gz 3139c54b60950c350a18087933ace2261f5d1bc1ece814bab678c058aeb1bdaa https://github.com/filipov-dev/vds-sh-mcp/releases/download/v0.2.1/vds-sh-mcp-v0.2.1-linux-aarch64.tar.gz
+v0.2.1 SHA256SUMS - https://github.com/filipov-dev/vds-sh-mcp/releases/download/v0.2.1/SHA256SUMS
 v0.1.0 vds-sh-mcp-v0.1.0-macos-universal.tar.gz 2de3ed61937959c8f9f9204f64be61238892096281cd97d545913427bbc97ab1 https://github.com/filipov-dev/vds-sh-mcp/releases/download/v0.1.0/vds-sh-mcp-v0.1.0-macos-universal.tar.gz
 v0.1.0 vds-sh-mcp-v0.1.0-linux-x86_64.tar.gz 23ac3d8905218b805bd5028f98afc4e7ee9c22d0f45e649725a15768047a8118 https://github.com/filipov-dev/vds-sh-mcp/releases/download/v0.1.0/vds-sh-mcp-v0.1.0-linux-x86_64.tar.gz
 v0.1.0 vds-sh-mcp-v0.1.0-linux-aarch64.tar.gz 09cfbd13725e545a4a2feea21d6d2203545e1105e238983c76979394978f5b32 https://github.com/filipov-dev/vds-sh-mcp/releases/download/v0.1.0/vds-sh-mcp-v0.1.0-linux-aarch64.tar.gz
