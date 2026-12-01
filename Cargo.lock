@@ -3499,7 +3499,7 @@ dependencies = [
 
 [[package]]
 name = "vds-sh-api"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "keyring",
  "reqwest",
@@ -3513,7 +3513,7 @@ dependencies = [
 
 [[package]]
 name = "vds-sh-mcp"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "anyhow",
  "clap",
@@ -3536,7 +3536,7 @@ dependencies = [
 
 [[package]]
 name = "vds-sh-mcp-core"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "rmcp",
  "serde",

@@ -23,8 +23,8 @@ toml = "1.2.0"
 toml_edit = "0.25.18"
 tracing.workspace = true
 tracing-subscriber = { version = "0.3.23", default-features = false, features = ["env-filter", "fmt", "std"] }
-vds-sh-api = { version = "0.2.0", path = "../vds-sh-api" }
-vds-sh-mcp-core = { version = "0.2.0", path = "../vds-sh-mcp-core" }
+vds-sh-api = { version = "0.2.1", path = "../vds-sh-api" }
+vds-sh-mcp-core = { version = "0.2.1", path = "../vds-sh-mcp-core" }
 
 [dependencies.rmcp]
 version = "3.8.0"

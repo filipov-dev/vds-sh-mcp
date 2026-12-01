@@ -115,6 +115,8 @@ impl BillmgrClient {
     ) -> Result<Self, BillmgrError> {
         let jar = Arc::new(reqwest::cookie::Jar::default());
         let http = reqwest::Client::builder()
+            // Таймаут на весь запрос: панель иногда держит соединение без ответа.
+            .timeout(std::time::Duration::from_secs(60))
             .cookie_provider(jar.clone())
             .user_agent(format!("vds-sh-mcp/{}", env!("CARGO_PKG_VERSION")))
             .build()
@@ -218,6 +220,12 @@ impl BillmgrClient {
     async fn execute(&self, request: &PanelRequest<'_>) -> Result<Value, BillmgrError> {
         // Учётные данные нужны для повторного входа; без них работать нечем.
         let credentials = self.credentials()?;
+        // Вход до первого запроса: анониму панель отвечает ошибкой доступа
+        // («недостаточно прав» с пустым пользователем), а не «не авторизован»,
+        // поэтому ждать её как триггера входа нельзя.
+        if self.session_cookie().is_none() {
+            self.login(&credentials).await?;
+        }
         let mut relogged = false;
         loop {
             let (method, query, form) = match request {
@@ -251,13 +259,14 @@ impl BillmgrClient {
             let status = response.status();
             let body = self.read_body(response).await?;
 
-            // Панель отвечает ошибкой JSON `{"error": {...}}` — и со статусом 200,
-            // и с не-2xx.
+            // Панель отвечает ошибкой JSON в двух формах — классический
+            // `{"error": {...}}` и документный `{"doc": {"error": {...}}}` —
+            // и со статусом 200, и с не-2xx.
             let parsed = serde_json::from_slice::<Value>(&body).ok();
             if let Some(value) = &parsed
-                && let Some(code) = error_code(value)
+                && let Some(failure) = panel_failure(value)
             {
-                if code == CODE_NOT_AUTHORIZED {
+                if failure.session_lost {
                     // Потеря сессии: один повторный вход и один повтор запроса.
                     if relogged {
                         return Err(BillmgrError::SessionExpired);
@@ -266,8 +275,11 @@ impl BillmgrClient {
                     self.login(&credentials).await?;
                     continue;
                 }
-                let message = self.clean(&secrets, error_message(value));
-                return Err(BillmgrError::Panel { code, message });
+                let message = self.clean(&secrets, failure.message);
+                return Err(BillmgrError::Panel {
+                    code: failure.code.unwrap_or(0),
+                    message,
+                });
             }
 
             if !status.is_success() {
@@ -284,17 +296,21 @@ impl BillmgrClient {
         }
     }
 
-    /// Вход в кабинет: POST `/billmgr?func=auth&out=json`, пароль только в форме.
+    /// Вход в кабинет: POST `/billmgr` со всеми параметрами в теле формы —
+    /// `func=auth`, `sfrom=ajax`, `out=xjson`, `username`, `password`, `lang`.
+    /// Захвачено с живой панели: `func` в query анонимного POST панель молча
+    /// игнорирует (отвечает страницей входа), а без `sfrom=ajax` в теле вход
+    /// не выполняется. Пароль — только в теле.
     async fn login(&self, credentials: &VdsCredentials) -> Result<(), BillmgrError> {
-        let query = vec![
-            ("func".to_owned(), "auth".to_owned()),
-            ("out".to_owned(), "json".to_owned()),
-        ];
         let form = vec![
+            ("func".to_owned(), "auth".to_owned()),
+            ("sfrom".to_owned(), "ajax".to_owned()),
+            ("out".to_owned(), "xjson".to_owned()),
             ("username".to_owned(), credentials.login().to_owned()),
             ("password".to_owned(), credentials.password().to_owned()),
+            ("lang".to_owned(), "ru".to_owned()),
         ];
-        let request = self.build_request(HttpMethod::Post, &query, Some(&form))?;
+        let request = self.build_request(HttpMethod::Post, &[], Some(&form))?;
         let secrets = self.secrets(Some(credentials.password()));
         let response = self
             .http
@@ -302,12 +318,20 @@ impl BillmgrClient {
             .await
             .map_err(|err| BillmgrError::Network(err.to_string()))?;
         let status = response.status();
+        let final_url = response.url().clone();
         let body = self.read_body(response).await?;
 
-        let value: Value = serde_json::from_slice(&body)
-            .map_err(|err| BillmgrError::Json(self.clean(&secrets, err.to_string())))?;
-        // Любая ошибка в ответе входа — отклонённые учётные данные.
-        if value.get("error").is_some() {
+        // Успешный вход панель отвечает редиректом на HTML-страницу кабинета:
+        // тело не обязано быть JSON. JSON ищем только ради ошибки; редирект на
+        // страницу входа — отклонённые учётные данные.
+        let parsed = serde_json::from_slice::<Value>(&body).ok();
+        if parsed.as_ref().and_then(panel_failure).is_some() {
+            return Err(BillmgrError::AuthRejected);
+        }
+        if final_url
+            .query()
+            .is_some_and(|query| query.contains("func=logon"))
+        {
             return Err(BillmgrError::AuthRejected);
         }
         if !status.is_success() {
@@ -359,6 +383,12 @@ impl BillmgrClient {
             url.set_path(&path);
         }
         url.join("billmgr").unwrap_or(url)
+    }
+
+    /// Cookie-сессия панели, если она уже есть в хранилище клиента: по ней решается,
+    /// нужен ли вход до первого запроса.
+    fn session_cookie(&self) -> Option<reqwest::header::HeaderValue> {
+        self.jar.cookies(&self.panel_url())
     }
 
     /// Читает тело ответа в пределах `max_response_bytes`; переполнение —
@@ -423,24 +453,79 @@ impl fmt::Debug for BillmgrClient {
     }
 }
 
-/// Код ошибки панели: `error.code`, иначе `error.scode`; код бывает числом и строкой.
-fn error_code(value: &Value) -> Option<i64> {
-    let error = value.get("error")?;
-    let code = error.get("code").or_else(|| error.get("scode"))?;
-    code.as_i64()
-        .or_else(|| code.as_str().and_then(|code| code.parse().ok()))
+/// Ошибка панели в любом из двух форматов ответа.
+///
+/// - Классический: `{"error": {"code": 2, "msg": "..."}}` — код числом или строкой,
+///   есть и вариант `scode`.
+/// - Документный (формы, xjson): `{"doc": {"error": {"$type": "access", "msg":
+///   {"$": "..."}, "stack": {"action": {"$user": "", "$level": "0"}}}}}` — кода нет,
+///   есть тип ошибки и пользователь, от имени которого пришёл ответ.
+#[derive(Debug)]
+struct PanelFailure {
+    /// Числовой код; в документном формате его нет.
+    code: Option<i64>,
+    message: String,
+    /// Сессии нет: классический код 2 или документная ошибка доступа анонима
+    /// (тип `access` с пустым пользователем).
+    session_lost: bool,
 }
 
-/// Сообщение ошибки панели: поле `msg` или весь объект ошибки.
-fn error_message(value: &Value) -> String {
-    match value.get("error").and_then(|error| error.get("msg")) {
-        Some(Value::String(message)) => message.clone(),
-        Some(message) => message.to_string(),
-        None => value
-            .get("error")
-            .map(|error| error.to_string())
-            .unwrap_or_default(),
+/// Распознаёт ошибку панели в ответе; `None` — ответ не является ошибкой.
+fn panel_failure(value: &Value) -> Option<PanelFailure> {
+    // Классический формат. `error` без кода и сообщения — не маркер ошибки
+    // (так отвечает пустой `{"doc": {}}`-подобный ответ), проверяем и документную.
+    if let Some(error) = value.get("error") {
+        let code = error
+            .get("code")
+            .or_else(|| error.get("scode"))
+            .and_then(|code| {
+                code.as_i64()
+                    .or_else(|| code.as_str().and_then(|code| code.parse().ok()))
+            });
+        let msg = error.get("msg");
+        if code.is_none() && msg.is_none() {
+            return panel_failure_doc(value);
+        }
+        let message = match msg {
+            Some(Value::String(message)) => message.clone(),
+            Some(message) => message.to_string(),
+            None => error.to_string(),
+        };
+        return Some(PanelFailure {
+            session_lost: code == Some(CODE_NOT_AUTHORIZED),
+            code,
+            message,
+        });
     }
+
+    panel_failure_doc(value)
+}
+
+/// Документный формат: `doc.error` с типом, сообщением и стеком действия.
+fn panel_failure_doc(value: &Value) -> Option<PanelFailure> {
+    let error = value.get("doc")?.get("error")?;
+    let message = match error.get("msg") {
+        Some(Value::String(message)) => message.clone(),
+        Some(message) => message
+            .get("$")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned(),
+        None => String::new(),
+    };
+    let error_type = error.get("$type").and_then(Value::as_str).unwrap_or("");
+    let user = error
+        .get("stack")
+        .and_then(|stack| stack.get("action"))
+        .and_then(|action| action.get("$user"))
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    Some(PanelFailure {
+        code: None,
+        message,
+        // Доступ анонима: пользователь пуст — значит сессии не было.
+        session_lost: error_type == "access" && user.is_empty(),
+    })
 }
 
 #[cfg(test)]
@@ -449,7 +534,7 @@ mod tests {
     use crate::credentials::InMemoryStore;
     use crate::error::MAX_ERROR_BODY_BYTES;
     use serde_json::json;
-    use wiremock::matchers::{any, header, method, path, query_param};
+    use wiremock::matchers::{any, body_string_contains, header, method, path, query_param};
     use wiremock::{Match, Mock, MockServer, Request, ResponseTemplate};
 
     const LOGIN: &str = "tester";
@@ -485,8 +570,7 @@ mod tests {
     async fn mount_auth(server: &MockServer) {
         Mock::given(method("POST"))
             .and(path("/billmgr"))
-            .and(query_param("func", "auth"))
-            .and(query_param("out", "json"))
+            .and(body_string_contains("func=auth&sfrom=ajax"))
             .and(BodyContains(&[
                 "username=tester",
                 "password=test-password-LEAKCHECK-1",
@@ -505,17 +589,8 @@ mod tests {
     async fn session_cookie_is_carried_to_next_call() {
         let server = MockServer::start().await;
         mount_auth(&server).await;
-        // Сессии ещё нет: первый вызов получает потерю сессии.
-        Mock::given(method("GET"))
-            .and(path("/billmgr"))
-            .and(query_param("func", "vhost"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-                "error": {"code": 2, "msg": "Not authorized"}
-            })))
-            .up_to_n_times(1)
-            .mount(&server)
-            .await;
-        // Cookie из ответа входа приходит на следующий вызов.
+        // Сессии ещё нет: вход происходит до первого вызова, cookie из входа
+        // уходит с запросом сразу.
         Mock::given(method("GET"))
             .and(query_param("func", "vhost"))
             .and(query_param("out", "json"))
@@ -528,8 +603,8 @@ mod tests {
         let client = client(&server, 1024 * 1024);
         let result = client.call(&FuncCall::get("vhost")).await.unwrap();
         assert_eq!(result, json!({"vhost": []}));
-        // Три запроса: вызов, вход, повтор с cookie из входа.
-        assert_eq!(server.received_requests().await.unwrap().len(), 3);
+        // Два запроса: вход, вызов с cookie из входа.
+        assert_eq!(server.received_requests().await.unwrap().len(), 2);
     }
 
     #[tokio::test]
@@ -596,7 +671,7 @@ mod tests {
     async fn rejected_login_is_auth_rejected_without_password() {
         let server = MockServer::start().await;
         Mock::given(method("POST"))
-            .and(query_param("func", "auth"))
+            .and(body_string_contains("func=auth&sfrom=ajax"))
             .respond_with(|req: &Request| {
                 assert!(!req.url.as_str().contains(PASSWORD), "{}", req.url);
                 // Панель «отражает» пароль в сообщении ошибки — проверяем вырезание.
@@ -646,13 +721,14 @@ mod tests {
             .mount(&server)
             .await;
         Mock::given(method("POST"))
-            .and(query_param("func", "auth"))
+            .and(body_string_contains("func=auth&sfrom=ajax"))
             .respond_with(
                 ResponseTemplate::new(200)
                     .set_body_json(json!({"doc": {}}))
                     .append_header("set-cookie", COOKIE),
             )
-            .expect(1)
+            // Вход до вызова и повторный после потери сессии.
+            .expect(2)
             .mount(&server)
             .await;
 
@@ -660,8 +736,8 @@ mod tests {
         let call = FuncCall::get("vhost").with_param("elid", "1");
         let result = client.call(&call).await.unwrap();
         assert_eq!(result, json!({"vhost": []}));
-        // Ровно три запроса: вызов, вход, один повтор.
-        assert_eq!(server.received_requests().await.unwrap().len(), 3);
+        // Ровно четыре запроса: вход до вызова, вызов, повторный вход, один повтор.
+        assert_eq!(server.received_requests().await.unwrap().len(), 4);
     }
 
     #[tokio::test]
@@ -676,16 +752,17 @@ mod tests {
             .mount(&server)
             .await;
         Mock::given(method("POST"))
-            .and(query_param("func", "auth"))
+            .and(body_string_contains("func=auth&sfrom=ajax"))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({"doc": {}})))
-            .expect(1)
+            .expect(2)
             .mount(&server)
             .await;
 
         let client = client(&server, 1024 * 1024);
         let err = client.call(&FuncCall::get("vhost")).await.unwrap_err();
         assert!(matches!(err, BillmgrError::SessionExpired), "{err:?}");
-        assert_eq!(server.received_requests().await.unwrap().len(), 3);
+        // Четыре запроса: вход до вызова, вызов, повторный вход, повтор.
+        assert_eq!(server.received_requests().await.unwrap().len(), 4);
     }
 
     #[tokio::test]
@@ -712,6 +789,7 @@ mod tests {
     #[tokio::test]
     async fn oversized_response_is_too_large() {
         let server = MockServer::start().await;
+        mount_auth(&server).await;
         Mock::given(method("GET"))
             .and(query_param("func", "vhost"))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({
@@ -728,6 +806,7 @@ mod tests {
     #[tokio::test]
     async fn http_error_carries_truncated_body() {
         let server = MockServer::start().await;
+        mount_auth(&server).await;
         Mock::given(method("GET"))
             .and(query_param("func", "vhost"))
             .respond_with(ResponseTemplate::new(502).set_body_string("x".repeat(20000)))
@@ -753,8 +832,12 @@ mod tests {
     #[tokio::test]
     async fn invalid_json_is_json_error() {
         let server = MockServer::start().await;
+        mount_auth(&server).await;
+        // Вход отвечает HTML (редирект-страница кабинета) — это успех входа;
+        // HTML в ответе данных — ошибка разбора.
         Mock::given(method("GET"))
             .and(query_param("func", "vhost"))
+            .and(header("cookie", COOKIE))
             .respond_with(ResponseTemplate::new(200).set_body_string("<html>gate</html>"))
             .mount(&server)
             .await;
@@ -767,6 +850,7 @@ mod tests {
     #[tokio::test]
     async fn panel_error_carries_code_and_message() {
         let server = MockServer::start().await;
+        mount_auth(&server).await;
         Mock::given(method("GET"))
             .and(query_param("func", "vhost"))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({
@@ -820,12 +904,52 @@ mod tests {
     }
 
     #[test]
-    fn error_code_reads_code_and_scode() {
-        assert_eq!(error_code(&json!({"error": {"code": 2}})), Some(2));
-        assert_eq!(error_code(&json!({"error": {"scode": 2}})), Some(2));
-        assert_eq!(error_code(&json!({"error": {"code": "5"}})), Some(5));
-        assert_eq!(error_code(&json!({"error": {}})), None);
-        assert_eq!(error_code(&json!({"doc": {}})), None);
+    fn error_shapes_are_recognized() {
+        // Классический формат: код числом, строкой и через scode.
+        let classic = json!({"error": {"code": 2, "msg": "Not authorized"}});
+        let failure = panel_failure(&classic).expect("классическая ошибка");
+        assert!(failure.session_lost);
+        assert_eq!(failure.code, Some(2));
+        assert_eq!(failure.message, "Not authorized");
+
+        let scode = json!({"error": {"scode": "5", "msg": "denied"}});
+        let failure = panel_failure(&scode).expect("классическая ошибка");
+        assert!(!failure.session_lost);
+        assert_eq!(failure.code, Some(5));
+
+        assert!(panel_failure(&json!({"error": {}})).is_none());
+
+        // Документный формат (реальный ответ панели vds.sh анониму).
+        let form = json!({
+            "doc": {"error": {
+                "$lang": "ru",
+                "$object": "function",
+                "$type": "access",
+                "msg": {"$": "У вас недостаточно прав на выполнение функции 'vds'"},
+                "stack": {"action": {"$level": "0", "$user": "", "$": "vds"}}
+            }}
+        });
+        let failure = panel_failure(&form).expect("документная ошибка");
+        assert!(
+            failure.session_lost,
+            "аноним должен распознаваться как потеря сессии"
+        );
+        assert_eq!(failure.code, None);
+        assert!(failure.message.contains("недостаточно прав"));
+
+        // Документная ошибка доступа известного пользователя — не потеря сессии.
+        let form_of_user = json!({
+            "doc": {"error": {
+                "$type": "access",
+                "msg": {"$": "недостаточно прав"},
+                "stack": {"action": {"$level": "29", "$user": "admin"}}
+            }}
+        });
+        let failure = panel_failure(&form_of_user).expect("документная ошибка");
+        assert!(!failure.session_lost);
+
+        assert!(panel_failure(&json!({"doc": {}})).is_none());
+        assert!(panel_failure(&json!({"doc": {"elem": []}})).is_none());
     }
 
     #[tokio::test]
@@ -833,7 +957,7 @@ mod tests {
         let server = MockServer::start().await;
         // Вход требует корректного User-Agent.
         Mock::given(method("POST"))
-            .and(query_param("func", "auth"))
+            .and(body_string_contains("func=auth&sfrom=ajax"))
             .and(header(
                 "user-agent",
                 concat!("vds-sh-mcp/", env!("CARGO_PKG_VERSION")),
@@ -843,7 +967,8 @@ mod tests {
                     .set_body_json(json!({"doc": {}}))
                     .append_header("set-cookie", COOKIE),
             )
-            .expect(1)
+            // Вход до вызова и повторный после потери сессии.
+            .expect(2..)
             .mount(&server)
             .await;
         Mock::given(method("GET"))

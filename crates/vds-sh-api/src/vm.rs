@@ -59,6 +59,8 @@ impl VmClient {
     /// Клиент по адресу панели (`apis.vm` каталога снимка).
     pub fn new(base_url: reqwest::Url, max_response_bytes: usize) -> Result<Self, VmError> {
         let http = reqwest::Client::builder()
+            // Таймаут на весь запрос: панель иногда держит соединение без ответа.
+            .timeout(std::time::Duration::from_secs(60))
             .cookie_provider(Arc::new(reqwest::cookie::Jar::default()))
             .user_agent(format!("vds-sh-mcp/{}", env!("CARGO_PKG_VERSION")))
             .build()

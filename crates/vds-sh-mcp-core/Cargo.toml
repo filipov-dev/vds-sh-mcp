@@ -14,7 +14,7 @@ serde_json.workspace = true
 # Реестр инструментов, сессии VM-панели и инструкции агенту.
 tokio = { version = "1.54.1", features = ["sync", "macros", "rt-multi-thread"] }
 tracing.workspace = true
-vds-sh-api = { version = "0.2.0", path = "../vds-sh-api" }
+vds-sh-api = { version = "0.2.1", path = "../vds-sh-api" }
 
 [dev-dependencies]
 tokio = { version = "1.54.1", features = ["macros", "rt-multi-thread"] }
