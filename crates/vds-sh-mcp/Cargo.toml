@@ -19,10 +19,12 @@ serde.workspace = true
 serde_json.workspace = true
 tokio = { version = "1.54.1", features = ["macros", "rt-multi-thread", "io-std"] }
 toml = "1.2.0"
+# Правка config.toml Codex с сохранением комментариев и чужих записей.
+toml_edit = "0.25.18"
 tracing.workspace = true
 tracing-subscriber = { version = "0.3.23", default-features = false, features = ["env-filter", "fmt", "std"] }
-vds-sh-api = { version = "0.1.0", path = "../vds-sh-api" }
-vds-sh-mcp-core = { version = "0.1.0", path = "../vds-sh-mcp-core" }
+vds-sh-api = { version = "0.2.0", path = "../vds-sh-api" }
+vds-sh-mcp-core = { version = "0.2.0", path = "../vds-sh-mcp-core" }
 
 [dependencies.rmcp]
 version = "3.8.0"

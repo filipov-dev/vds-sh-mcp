@@ -3269,6 +3269,7 @@ dependencies = [
  "indexmap",
  "toml_datetime",
  "toml_parser",
+ "toml_writer",
  "winnow",
 ]
 
@@ -3498,7 +3499,7 @@ dependencies = [
 
 [[package]]
 name = "vds-sh-api"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "keyring",
  "reqwest",
@@ -3512,7 +3513,7 @@ dependencies = [
 
 [[package]]
 name = "vds-sh-mcp"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -3525,6 +3526,7 @@ dependencies = [
  "tempfile",
  "tokio",
  "toml",
+ "toml_edit",
  "tracing",
  "tracing-subscriber",
  "vds-sh-api",
@@ -3534,7 +3536,7 @@ dependencies = [
 
 [[package]]
 name = "vds-sh-mcp-core"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "rmcp",
  "serde",

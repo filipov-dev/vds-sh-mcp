@@ -3,6 +3,7 @@
 //! Логи и диагностика — только в stderr: stdout занят протоколом MCP.
 
 mod cli;
+mod clients;
 mod profiles;
 mod tui;
 mod ui;
@@ -35,7 +36,10 @@ async fn main() -> anyhow::Result<()> {
         .init();
 
     match Cli::parse().command {
+        cli::Commands::Call(args) => cli::call::run(args).await,
         cli::Commands::Serve(args) => cli::serve::run(args).await,
+        // connect меняет только конфиг клиента: сеть не нужна, работает синхронно.
+        cli::Commands::Connect(args) => cli::connect::run(args),
         cli::Commands::Ui(args) => cli::ui::run(args).await,
     }
 }

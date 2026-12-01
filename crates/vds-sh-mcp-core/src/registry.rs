@@ -30,6 +30,8 @@ use vds_sh_api::generated::operations;
 use vds_sh_api::spec::{AccessLevel, Api, FuncDef, OperationSpec, ParamLocation};
 use vds_sh_api::vm::{VmClient, VmError, VmMethod};
 
+use crate::api_request::{API_REQUEST_TOOL, api_request_tool};
+
 /// Имя инструмента для функции кабинета: точка заменяется на дефис.
 pub fn tool_name(func: &str) -> String {
     func.replace('.', "-")
@@ -37,11 +39,13 @@ pub fn tool_name(func: &str) -> String {
 
 /// Набор инструментов, доступных при заданном уровне и списках наборов.
 ///
-/// `toolsets = None` — все наборы; пустой список — ни одного.
+/// `toolsets = None` — все наборы; пустой список — ни одного. Запасной выход
+/// [`API_REQUEST_TOOL`] регистрируется всегда с уровнем сервера, независимо от
+/// наборов и фильтра уровней: свой доступ он не проверяет.
 pub fn build_tools(level: AccessLevel, toolsets: Option<&[String]>) -> Vec<Tool> {
     let allowed: Option<BTreeSet<&str>> =
         toolsets.map(|names| names.iter().map(String::as_str).collect());
-    operations()
+    let mut tools: Vec<Tool> = operations()
         .into_iter()
         .filter(|(operation, _)| level.allows(operation.access))
         .filter(|(operation, _)| {
@@ -50,7 +54,9 @@ pub fn build_tools(level: AccessLevel, toolsets: Option<&[String]>) -> Vec<Tool>
                 .is_none_or(|allowed| operation_included(operation, allowed))
         })
         .map(|(operation, func)| operation_tool(&operation, &func))
-        .collect()
+        .collect();
+    tools.push(api_request_tool(level));
+    tools
 }
 
 fn operation_included(operation: &OperationSpec, allowed: &BTreeSet<&str>) -> bool {
@@ -294,7 +300,7 @@ fn vm_method(method: &str, func: &str) -> Result<VmMethod, String> {
     }
 }
 
-fn value_to_param(value: &Value) -> String {
+pub(crate) fn value_to_param(value: &Value) -> String {
     match value {
         Value::String(text) => text.clone(),
         Value::Number(number) => number.to_string(),
@@ -359,6 +365,32 @@ impl ToolClients {
             sessions.remove(elid);
         }
     }
+
+    /// Выполняет вызов VM-панели: открывает сессию по `elid`, при потере сессии
+    /// один раз переоткрывает её и повторяет запрос. Используется и реестром
+    /// операций, и запасным выходом `api_request`.
+    pub(crate) async fn vm_call_with_session(
+        &self,
+        elid: &str,
+        method: VmMethod,
+        path: &str,
+        query: &[(String, String)],
+        body: Option<&Value>,
+    ) -> Result<Value, String> {
+        self.ensure_vm_session(elid).await?;
+        match self.vm.call(method, path, query, body).await {
+            // Сессия панели потерялась: переоткрываю один раз и повторяю.
+            Err(VmError::SessionLost) => {
+                self.invalidate_vm_session(elid);
+                self.ensure_vm_session(elid).await?;
+                self.vm
+                    .call(method, path, query, body)
+                    .await
+                    .map_err(|error| error.to_string())
+            }
+            other => other.map_err(|error| error.to_string()),
+        }
+    }
 }
 
 /// Выполняет инструмент: подтверждение и обязательные параметры — до запроса,
@@ -368,6 +400,11 @@ pub async fn run_operation(
     func_or_tool: &str,
     args: &Map<String, Value>,
 ) -> Result<Value, String> {
+    // Запасной выход диспетчируется мимо таблицы операций: его путь и аргументы
+    // описаны в самом модуле.
+    if func_or_tool == API_REQUEST_TOOL {
+        return crate::api_request::run(clients, args).await;
+    }
     let prepared = build_call(func_or_tool, args)?;
     match prepared {
         PreparedCall::Billmgr(call) => clients
@@ -382,21 +419,9 @@ pub async fn run_operation(
             query,
             body,
         } => {
-            clients.ensure_vm_session(&elid).await?;
-            let body_ref = body.as_ref();
-            match clients.vm.call(method, &path, &query, body_ref).await {
-                // Сессия панели потерялась: переоткрываю один раз и повторяю.
-                Err(VmError::SessionLost) => {
-                    clients.invalidate_vm_session(&elid);
-                    clients.ensure_vm_session(&elid).await?;
-                    clients
-                        .vm
-                        .call(method, &path, &query, body_ref)
-                        .await
-                        .map_err(|error| error.to_string())
-                }
-                other => other.map_err(|error| error.to_string()),
-            }
+            clients
+                .vm_call_with_session(&elid, method, &path, &query, body.as_ref())
+                .await
         }
     }
 }
@@ -416,24 +441,55 @@ mod tests {
 
     #[test]
     fn read_level_registers_only_read_tools() {
-        let tools = names(AccessLevel::Read, None);
-        assert!(tools.contains(&"vds".to_owned()), "tools: {tools:?}");
-        assert!(tools.contains(&"vm-list".to_owned()), "tools: {tools:?}");
-        assert!(tools.contains(&"payment".to_owned()), "tools: {tools:?}");
+        let tools = build_tools(AccessLevel::Read, None);
+        let names: Vec<String> = tools.iter().map(|tool| tool.name.to_string()).collect();
+        assert!(names.contains(&"vds".to_owned()), "tools: {names:?}");
+        assert!(names.contains(&"vm-list".to_owned()), "tools: {names:?}");
+        assert!(names.contains(&"payment".to_owned()), "tools: {names:?}");
         assert!(
-            !tools.contains(&"vm-restart".to_owned()),
-            "tools: {tools:?}"
+            !names.contains(&"vm-restart".to_owned()),
+            "tools: {names:?}"
         );
         assert!(
-            !tools.contains(&"vds-delete".to_owned()),
-            "tools: {tools:?}"
+            !names.contains(&"vds-delete".to_owned()),
+            "tools: {names:?}"
         );
         // auth и gotoserver — internal, в инструменты не попадают.
-        assert!(!tools.contains(&"auth".to_owned()), "tools: {tools:?}");
+        assert!(!names.contains(&"auth".to_owned()), "tools: {names:?}");
         assert!(
-            !tools.contains(&"gotoserver".to_owned()),
-            "tools: {tools:?}"
+            !names.contains(&"gotoserver".to_owned()),
+            "tools: {names:?}"
         );
+        // Запасной выход виден и на чтении, но помечен как меняющий данные.
+        assert!(
+            names.contains(&API_REQUEST_TOOL.to_owned()),
+            "tools: {names:?}"
+        );
+    }
+
+    /// `api_request` зарегистрирован на каждом уровне с `readOnlyHint: false`;
+    /// описание называет обе панели.
+    #[test]
+    fn api_request_is_always_registered() {
+        for level in [
+            AccessLevel::Read,
+            AccessLevel::Write,
+            AccessLevel::Destructive,
+        ] {
+            let tool = build_tools(level, None)
+                .into_iter()
+                .find(|tool| tool.name == API_REQUEST_TOOL)
+                .unwrap_or_else(|| panic!("api_request на уровне {level:?}"));
+            let annotations = tool.annotations.as_ref().expect("annotations");
+            assert_eq!(annotations.read_only_hint, Some(false));
+            assert_eq!(
+                annotations.destructive_hint,
+                Some(level == AccessLevel::Destructive)
+            );
+            let description = tool.description.unwrap_or_default();
+            assert!(description.contains("/billmgr"), "{description}");
+            assert!(description.contains("/virtual_machines"), "{description}");
+        }
     }
 
     #[test]
@@ -495,6 +551,13 @@ mod tests {
         assert!(tools.contains(&"payment".to_owned()), "tools: {tools:?}");
         assert!(!tools.contains(&"vds".to_owned()), "tools: {tools:?}");
         assert!(!tools.contains(&"vm-list".to_owned()), "tools: {tools:?}");
+        // Наборы запасной выход не ограничивают.
+        assert!(
+            tools.contains(&API_REQUEST_TOOL.to_owned()),
+            "tools: {tools:?}"
+        );
+        let names = names(AccessLevel::Read, Some(&[]));
+        assert_eq!(names, [API_REQUEST_TOOL.to_owned()]);
     }
 
     #[test]
