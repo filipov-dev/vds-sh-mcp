@@ -23,6 +23,10 @@ BIN_NAME="vds-sh-mcp"
 # release first. Filled in by the release pipeline; keep the markers.
 # @@RELEASES_BEGIN@@
 RELEASES='
+v0.3.0 vds-sh-mcp-v0.3.0-macos-universal.tar.gz c544c8b085da9ff194f171933d39d93de1a0d4d84fbb4221b7ed5fbb4102542c https://github.com/filipov-dev/vds-sh-mcp/releases/download/v0.3.0/vds-sh-mcp-v0.3.0-macos-universal.tar.gz
+v0.3.0 vds-sh-mcp-v0.3.0-linux-x86_64.tar.gz efd6494db9d6f08f7baa96a8364fcb31df32136ae8313da94c57e998bef0b933 https://github.com/filipov-dev/vds-sh-mcp/releases/download/v0.3.0/vds-sh-mcp-v0.3.0-linux-x86_64.tar.gz
+v0.3.0 vds-sh-mcp-v0.3.0-linux-aarch64.tar.gz 40d1da652eb2b2ea3ac3bdf35e383829e3eb95d7e7a12b3966623048b9b46e1a https://github.com/filipov-dev/vds-sh-mcp/releases/download/v0.3.0/vds-sh-mcp-v0.3.0-linux-aarch64.tar.gz
+v0.3.0 SHA256SUMS - https://github.com/filipov-dev/vds-sh-mcp/releases/download/v0.3.0/SHA256SUMS
 v0.2.1 vds-sh-mcp-v0.2.1-macos-universal.tar.gz c88fcd8c1c7cf1ae052ee30e19ddda09e00c9b60624ec16dbb86add63a27f5b4 https://github.com/filipov-dev/vds-sh-mcp/releases/download/v0.2.1/vds-sh-mcp-v0.2.1-macos-universal.tar.gz
 v0.2.1 vds-sh-mcp-v0.2.1-linux-x86_64.tar.gz 2a3623a5179f9730e59377ebdaf8a334b92b4619f7bd7f030b2a454787fdb6b0 https://github.com/filipov-dev/vds-sh-mcp/releases/download/v0.2.1/vds-sh-mcp-v0.2.1-linux-x86_64.tar.gz
 v0.2.1 vds-sh-mcp-v0.2.1-linux-aarch64.tar.gz 3139c54b60950c350a18087933ace2261f5d1bc1ece814bab678c058aeb1bdaa https://github.com/filipov-dev/vds-sh-mcp/releases/download/v0.2.1/vds-sh-mcp-v0.2.1-linux-aarch64.tar.gz
@@ -284,10 +288,12 @@ main() {
   esac
 
   say ""
-  say "Next: create the profile with the cabinet credentials:"
-  say "  $BIN_NAME ui"
-  say "Then register the server in an MCP client, for example:"
+  say "Next: register the server in an MCP client; it asks for the cabinet login"
+  say "and password and stores them only in the system keychain:"
+  say "  $BIN_NAME connect claude-code    # or: $BIN_NAME connect codex"
+  say "Other clients: store the credentials with '$BIN_NAME auth login' and run"
   say '  {"command": "vds-sh-mcp", "args": ["serve", "--profile", "default"]}'
+  say "The server is read-only by default; raise the access level in '$BIN_NAME ui'."
 }
 
 main "$@"
