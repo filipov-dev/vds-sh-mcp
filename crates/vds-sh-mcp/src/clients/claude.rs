@@ -2,13 +2,17 @@
 //!
 //! Конфигурацию Claude Code (`~/.claude.json`, `.mcp.json`) напрямую не правим — только
 //! через его CLI, чтобы не зависеть от внутреннего формата файлов и не задеть чужие записи.
+//! Читаем её только до изменений ([`is_up_to_date`], [`mcp_kit::replacement`]), чтобы не
+//! потерять переменные окружения готовой записи.
 
 use std::io;
 use std::process::Command;
 
 use anyhow::{Context, bail};
+use mcp_kit::registrations::ConfigPaths;
+use mcp_kit::replacement::{self, ClaudeScope, NewEntry, Replacement};
 
-use super::{Scope, ServerSpec, is_own_command, shell_join};
+use super::{IDENTITY, Scope, ServerSpec, is_own_command, shell_join};
 
 /// Имя исполняемого файла Claude Code CLI.
 pub const CLAUDE_PROGRAM: &str = "claude";
@@ -103,6 +107,41 @@ pub fn ensure_available(runner: &mut dyn CommandRunner) -> anyhow::Result<()> {
             "Claude Code CLI `{CLAUDE_PROGRAM}` was not found in PATH; install Claude Code first"
         ),
         Err(err) => Err(err).context("failed to run Claude Code CLI"),
+    }
+}
+
+/// Проверяет до любых изменений, что станет с записью, если заменить её на `spec`. `true` —
+/// запись уже запускает эту команду, менять нечего.
+///
+/// [`register`] удаляет прежнюю свою запись целиком. Значения её переменных окружения
+/// программа не читает и перенести не может, поэтому своя запись с переменными — ошибка.
+/// Если файл с записью не читается, проверить её нельзя — это тоже ошибка.
+pub fn is_up_to_date(paths: &ConfigPaths, scope: Scope, spec: &ServerSpec) -> anyhow::Result<bool> {
+    let name = spec.name.as_str();
+    let new = NewEntry {
+        scope: match scope {
+            Scope::User => ClaudeScope::User,
+            Scope::Project => ClaudeScope::Project,
+        },
+        name,
+        command: std::path::Path::new(&spec.command),
+        args: &spec.args,
+    };
+    match replacement::check(paths, &IDENTITY, new) {
+        Err(problem) => bail!(
+            "cannot check whether Claude Code already has MCP server `{name}`: {problem}; nothing \
+             was changed"
+        ),
+        Ok(Replacement::Allowed) => Ok(false),
+        Ok(Replacement::UpToDate) => Ok(true),
+        Ok(Replacement::LosesEnv(names)) => bail!(
+            "MCP server `{name}` in Claude Code ({} scope) sets environment variables ({}), and \
+             a new entry would lose them; nothing was changed. Change the command of the entry \
+             by hand to `{}`",
+            scope.as_str(),
+            names.join(", "),
+            spec.display(),
+        ),
     }
 }
 

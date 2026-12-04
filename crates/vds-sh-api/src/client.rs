@@ -22,6 +22,9 @@ use crate::error::{BillmgrError, truncated_body};
 /// Лимит тела ответа по умолчанию — 1 МиБ.
 pub const DEFAULT_MAX_RESPONSE_BYTES: usize = 1024 * 1024;
 
+/// Таймаут одного запроса к кабинету по умолчанию.
+pub const DEFAULT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
+
 /// Единый путь панели, на который ходит клиент.
 const PANEL_PATH: &str = "/billmgr";
 
@@ -113,15 +116,33 @@ impl BillmgrClient {
         profile: String,
         max_response_bytes: usize,
     ) -> Result<Self, BillmgrError> {
+        Self::with_timeout(
+            base_url,
+            store,
+            profile,
+            max_response_bytes,
+            DEFAULT_TIMEOUT,
+        )
+    }
+
+    /// [`BillmgrClient::new`] с таймаутом одного запроса (настройка профиля `timeout`).
+    pub fn with_timeout(
+        base_url: reqwest::Url,
+        store: Arc<dyn CredentialStore>,
+        profile: String,
+        max_response_bytes: usize,
+        timeout: std::time::Duration,
+    ) -> Result<Self, BillmgrError> {
         let jar = Arc::new(reqwest::cookie::Jar::default());
         let http = reqwest::Client::builder()
             // Таймаут на весь запрос: панель иногда держит соединение без ответа.
-            .timeout(std::time::Duration::from_secs(60))
+            .timeout(timeout)
             .cookie_provider(jar.clone())
             .user_agent(format!("vds-sh-mcp/{}", env!("CARGO_PKG_VERSION")))
             .build()
             .map_err(|err| BillmgrError::Network(err.to_string()))?;
         let no_redirect = reqwest::Client::builder()
+            .timeout(timeout)
             .cookie_provider(jar.clone())
             .user_agent(format!("vds-sh-mcp/{}", env!("CARGO_PKG_VERSION")))
             .redirect(reqwest::redirect::Policy::none())
@@ -414,6 +435,23 @@ impl BillmgrClient {
         Ok(body)
     }
 
+    /// Значения, которые не должны попасть агенту: пароль профиля (если его удаётся
+    /// прочитать) и cookie сессии панели. Ядро вырезает их из ответов и ошибок как
+    /// защиту в глубину: панель могла бы отразить их в ответе.
+    pub fn known_secrets(&self) -> Vec<String> {
+        let password = self.store.load(&self.profile).ok().flatten();
+        let mut secrets = self.secrets(password.as_ref().map(VdsCredentials::password));
+        secrets.extend(cookie_values(self.jar.cookies(&self.panel_url())));
+        secrets.sort();
+        secrets.dedup();
+        secrets
+    }
+
+    /// Профиль, учётные данные которого использует клиент.
+    pub fn profile(&self) -> &str {
+        &self.profile
+    }
+
     /// Секреты текущего запроса: пароль и значение cookie сессии. Попадают в тексты
     /// ошибок только в вырезанном виде.
     fn secrets(&self, password: Option<&str>) -> Vec<String> {
@@ -451,6 +489,22 @@ impl fmt::Debug for BillmgrClient {
             .field("max_response_bytes", &self.max_response_bytes)
             .finish()
     }
+}
+
+/// Значения отдельных cookie из заголовка `Cookie` (`a=1; b=2` → `1`, `2`). Короткие
+/// значения не возвращаются: замена их в тексте задела бы обычные слова и числа.
+pub fn cookie_values(header: Option<reqwest::header::HeaderValue>) -> Vec<String> {
+    let Some(header) = header else {
+        return Vec::new();
+    };
+    let Ok(text) = header.to_str() else {
+        return Vec::new();
+    };
+    text.split(';')
+        .filter_map(|pair| pair.split_once('='))
+        .map(|(_, value)| value.trim().to_owned())
+        .filter(|value| value.len() >= 8)
+        .collect()
 }
 
 /// Ошибка панели в любом из двух форматов ответа.

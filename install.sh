@@ -275,10 +275,12 @@ main() {
   esac
 
   say ""
-  say "Next: create the profile with the cabinet credentials:"
-  say "  $BIN_NAME ui"
-  say "Then register the server in an MCP client, for example:"
+  say "Next: register the server in an MCP client; it asks for the cabinet login"
+  say "and password and stores them only in the system keychain:"
+  say "  $BIN_NAME connect claude-code    # or: $BIN_NAME connect codex"
+  say "Other clients: store the credentials with '$BIN_NAME auth login' and run"
   say '  {"command": "vds-sh-mcp", "args": ["serve", "--profile", "default"]}'
+  say "The server is read-only by default; raise the access level in '$BIN_NAME ui'."
 }
 
 main "$@"

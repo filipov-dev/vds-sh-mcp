@@ -16,6 +16,50 @@ use crate::error::truncated_body;
 /// Путь функций VM-панели всегда начинается с этого префикса: других путей нет.
 const PATH_PREFIX: &str = "/virtual_machines";
 
+/// Символы, допустимые в сегменте пути панели. Всё остальное отклоняется до сборки URL:
+/// разбор URL (WHATWG) выбрасывает `\t`, `\n`, `\r`, превращает `\` в `/` и раскрывает
+/// `%2e`, и тогда путь, по которому определён уровень доступа, разошёлся бы с тем, что
+/// уходит в панель.
+fn is_segment_char(c: char) -> bool {
+    c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | '~')
+}
+
+/// Проверяет сегмент пути (идентификатор или часть пути): непустой, не `.` и не `..`,
+/// только буквы, цифры и `-_.~`.
+pub fn check_segment(segment: &str) -> Result<(), String> {
+    if segment.is_empty() || segment == "." || segment == ".." {
+        return Err("an empty, `.` or `..` path segment".to_owned());
+    }
+    if !segment.chars().all(is_segment_char) {
+        return Err(
+            "a path segment may contain only ASCII letters, digits and `-`, `_`, `.`, `~` \
+             (no spaces, control characters, `\\`, `%` or other characters)"
+                .to_owned(),
+        );
+    }
+    Ok(())
+}
+
+/// Проверяет путь VM-панели: `/virtual_machines` или `/virtual_machines/<сегменты>`, где
+/// каждый сегмент проходит [`check_segment`] (пустых сегментов, `//` и слэша в конце нет).
+pub fn check_path(path: &str) -> Result<(), String> {
+    let rest = path
+        .strip_prefix(PATH_PREFIX)
+        .ok_or_else(|| format!("only {PATH_PREFIX} paths are allowed"))?;
+    if rest.is_empty() {
+        return Ok(());
+    }
+    let rest = rest
+        .strip_prefix('/')
+        .ok_or_else(|| format!("only {PATH_PREFIX} paths are allowed"))?;
+    rest.split('/').try_for_each(check_segment)
+}
+
+/// Ошибка HTTP-клиента без URL: в URL перехода в панель есть токен сессии.
+fn network(err: reqwest::Error) -> VmError {
+    VmError::Network(err.without_url().to_string())
+}
+
 /// HTTP-метод запроса к VM-панели.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum VmMethod {
@@ -51,6 +95,9 @@ pub enum VmError {
 /// Клиент VM-панели: cookie-сессия, открытая по ссылке-токену billmgr.
 pub struct VmClient {
     http: reqwest::Client,
+    /// Cookie-хранилище сессии: по нему ядро узнаёт значения cookie, чтобы вырезать их
+    /// из ответов.
+    jar: Arc<reqwest::cookie::Jar>,
     base_url: reqwest::Url,
     max_response_bytes: usize,
 }
@@ -58,18 +105,35 @@ pub struct VmClient {
 impl VmClient {
     /// Клиент по адресу панели (`apis.vm` каталога снимка).
     pub fn new(base_url: reqwest::Url, max_response_bytes: usize) -> Result<Self, VmError> {
+        Self::with_timeout(base_url, max_response_bytes, crate::client::DEFAULT_TIMEOUT)
+    }
+
+    /// [`VmClient::new`] с таймаутом одного запроса.
+    pub fn with_timeout(
+        base_url: reqwest::Url,
+        max_response_bytes: usize,
+        timeout: std::time::Duration,
+    ) -> Result<Self, VmError> {
+        let jar = Arc::new(reqwest::cookie::Jar::default());
         let http = reqwest::Client::builder()
             // Таймаут на весь запрос: панель иногда держит соединение без ответа.
-            .timeout(std::time::Duration::from_secs(60))
-            .cookie_provider(Arc::new(reqwest::cookie::Jar::default()))
+            .timeout(timeout)
+            .cookie_provider(jar.clone())
             .user_agent(format!("vds-sh-mcp/{}", env!("CARGO_PKG_VERSION")))
             .build()
             .map_err(|err| VmError::Network(err.to_string()))?;
         Ok(Self {
             http,
+            jar,
             base_url,
             max_response_bytes,
         })
+    }
+
+    /// Значения cookie сессии панели (см. [`crate::client::cookie_values`]).
+    pub fn known_secrets(&self) -> Vec<String> {
+        use reqwest::cookie::CookieStore;
+        crate::client::cookie_values(self.jar.cookies(&self.base_url))
     }
 
     /// Открывает сессию панели по ссылке-токену от billmgr: следует редиректам,
@@ -86,7 +150,7 @@ impl VmClient {
             .get(token_url.clone())
             .send()
             .await
-            .map_err(|err| VmError::Network(err.to_string()))?;
+            .map_err(network)?;
         let status = response.status();
         if !status.is_success() {
             let body = read_limited(response, self.max_response_bytes).await?;
@@ -108,11 +172,8 @@ impl VmClient {
         query: &[(String, String)],
         body: Option<&Value>,
     ) -> Result<Value, VmError> {
-        if !path.starts_with(PATH_PREFIX) || path.contains("..") {
-            return Err(VmError::Network(format!(
-                "only {PATH_PREFIX} paths are allowed, got `{path}`"
-            )));
-        }
+        check_path(path)
+            .map_err(|err| VmError::Network(format!("bad panel path `{path}`: {err}")))?;
         let url = join_path(&self.base_url, path)?;
         let mut request = match method {
             VmMethod::Get => self.http.get(url),
@@ -125,14 +186,8 @@ impl VmClient {
         if let Some(body) = body {
             request = request.json(body);
         }
-        let request = request
-            .build()
-            .map_err(|err| VmError::Network(err.to_string()))?;
-        let response = self
-            .http
-            .execute(request)
-            .await
-            .map_err(|err| VmError::Network(err.to_string()))?;
+        let request = request.build().map_err(network)?;
+        let response = self.http.execute(request).await.map_err(network)?;
         let status = response.status();
 
         // Потеря сессии: панель отвечает 401/403, вызывающий открывает сессию заново.
@@ -164,8 +219,17 @@ fn join_path(base: &reqwest::Url, path: &str) -> Result<reqwest::Url, VmError> {
     }
     // Убираю ведущий слэш: join с ним заменил бы весь путь базы.
     let relative = path.trim_start_matches('/');
-    base.join(relative)
-        .map_err(|err| VmError::Network(format!("bad panel path `{path}`: {err}")))
+    let url = base
+        .join(relative)
+        .map_err(|err| VmError::Network(format!("bad panel path `{path}`: {err}")))?;
+    // Защита в глубину: собранный путь должен ровно совпасть с проверенным входом.
+    let expected = format!("{}{relative}", base.path());
+    if url.path() != expected || url.host_str() != base.host_str() {
+        return Err(VmError::Network(format!(
+            "bad panel path `{path}`: it does not map to the panel path as given"
+        )));
+    }
+    Ok(url)
 }
 
 /// Читает тело ответа с лимитом; превышение — [`VmError::TooLarge`].
@@ -175,11 +239,7 @@ async fn read_limited(
 ) -> Result<Vec<u8>, VmError> {
     let mut payload = Vec::new();
     let mut stream = response;
-    while let Some(chunk) = stream
-        .chunk()
-        .await
-        .map_err(|err| VmError::Network(err.to_string()))?
-    {
+    while let Some(chunk) = stream.chunk().await.map_err(network)? {
         if payload.len() + chunk.len() > max_response_bytes {
             return Err(VmError::TooLarge);
         }
@@ -266,6 +326,45 @@ mod tests {
                 .await
                 .is_err()
         );
+    }
+
+    #[test]
+    fn path_check_rejects_what_url_parsing_would_rewrite() {
+        assert!(check_path("/virtual_machines").is_ok());
+        assert!(check_path("/virtual_machines/vm/v3/host/U-1_a.b~c/restart").is_ok());
+        for bad in [
+            "/virtual_machines/U1/rein\tstall",
+            "/virtual_machines/U1/rein\nstall",
+            "/virtual_machines/U1/rein\rstall",
+            "/virtual_machines/U1\\reinstall",
+            "/virtual_machines/U1//reinstall",
+            "/virtual_machines/U1/",
+            "/virtual_machines/.\t./auth/v4/whoami",
+            "/virtual_machines/../auth",
+            "/virtual_machines/./x",
+            "/virtual_machines/%2e%2e/auth",
+            "/virtual_machines/U1/re install",
+            "/virtual_machinesX",
+            "/virtual_machines\\..",
+            "/auth/v4/whoami",
+        ] {
+            assert!(check_path(bad).is_err(), "{bad:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn network_errors_do_not_leak_the_token_url() {
+        // Порт закрыт: ошибка соединения, в тексте не должно быть ссылки с токеном.
+        let client = client_at("http://127.0.0.1:9/".parse().unwrap());
+        let err = client
+            .open_session(
+                &"http://127.0.0.1:9/auth?token=SECRETTOKEN123"
+                    .parse()
+                    .unwrap(),
+            )
+            .await
+            .unwrap_err();
+        assert!(!err.to_string().contains("SECRETTOKEN123"), "{err}");
     }
 
     #[tokio::test]

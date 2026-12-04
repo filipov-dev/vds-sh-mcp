@@ -1,8 +1,9 @@
 //! Регистрация MCP-сервера в клиентах (Claude Code, Codex).
 //!
 //! В конфигурацию клиента попадает только команда запуска `vds-sh-mcp serve
-//! --profile <имя>`: ни флагов доступа, ни учётных данных. Права — настройка
-//! профиля, меняются только в `vds-sh-mcp ui`.
+//! --profile <имя>` ([`mcp_kit::registrations::serve_args`]): ни флагов доступа, ни учётных
+//! данных. Права — настройка профиля, меняются только в `vds-sh-mcp ui`. Путь к бинарнику —
+//! [`mcp_kit::exe::registration_path`]: он переживает обновление.
 
 pub mod claude;
 pub mod codex;
@@ -11,6 +12,9 @@ use std::path::Path;
 
 use anyhow::{Context, bail};
 use clap::ValueEnum;
+use mcp_kit::registrations::{ServerIdentity, serve_args};
+
+use crate::profiles::DEFAULT_PROFILE;
 
 /// Переменная окружения, переопределяющая каталог конфигурации клиента для тестов:
 /// у Codex это каталог `config.toml` (вместо `$CODEX_HOME` или `~/.codex`).
@@ -32,6 +36,14 @@ pub const DEFAULT_SERVER_NAME: &str = "vds-sh";
 /// конфигурации клиентов.
 pub const EXE_STEM: &str = "vds-sh-mcp";
 
+/// Как найти свои записи в конфигурации клиентов (`connect`, `ui`, `auth status`). `serve`
+/// профиль из окружения не читает (только `--profile`), поэтому имя переменной пустое.
+pub const IDENTITY: ServerIdentity<'static> = ServerIdentity {
+    exe_stem: EXE_STEM,
+    default_profile: DEFAULT_PROFILE,
+    profile_env: "",
+};
+
 /// Максимальная длина имени сервера.
 const MAX_SERVER_NAME_LEN: usize = 64;
 
@@ -45,6 +57,14 @@ pub enum ClientKind {
 }
 
 impl ClientKind {
+    /// Имя клиента в профиле (`client`).
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::ClaudeCode => "claude-code",
+            Self::Codex => "codex",
+        }
+    }
+
     pub fn display_name(self) -> &'static str {
         match self {
             Self::ClaudeCode => "Claude Code",
@@ -75,7 +95,7 @@ impl Scope {
 /// Имя сервера в конфигурации клиента по профилю: `vds-sh` для профиля `default`,
 /// `vds-sh-<профиль>` для остальных — как сервер представляется в MCP-клиентах.
 pub fn default_server_name(profile: &str) -> String {
-    if profile == crate::profiles::DEFAULT_PROFILE {
+    if profile == DEFAULT_PROFILE {
         DEFAULT_SERVER_NAME.to_owned()
     } else {
         format!("{DEFAULT_SERVER_NAME}-{profile}")
@@ -123,11 +143,7 @@ impl ServerSpec {
         Ok(Self {
             name: name.to_owned(),
             command,
-            args: vec![
-                "serve".to_owned(),
-                "--profile".to_owned(),
-                profile.to_owned(),
-            ],
+            args: serve_args(profile),
         })
     }
 

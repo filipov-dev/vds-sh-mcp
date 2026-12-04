@@ -1,8 +1,9 @@
-//! Сборка операций из снимка спецификации кабинета vds.sh.
+//! Генерация таблицы операций из снимка спецификации кабинета vds.sh.
 //!
-//! Результат — `$OUT_DIR/operations.rs` с сырыми строками снимка
-//! (`CATALOG_JSON`, `OVERLAY_JSON`), которые подключает модуль `generated`
-//! в `src/lib.rs` и превращает в операции MCP-инструментов.
+//! Результат — `$OUT_DIR/operations.rs` со статическими таблицами `OPERATIONS` и
+//! `TOOLSETS` и базовыми адресами обеих сущностей кабинета; их подключает
+//! `src/spec.rs`. Внутренние операции (`access = internal`: вход и открытие сессии
+//! VM-панели) в таблицу не попадают: их вызывает сам клиент.
 //!
 //! Ошибки снимка ловятся здесь, до запуска сервера: некорректный JSON или
 //! операция дополнения, ссылающаяся на функцию, которой нет в каталоге, или
@@ -28,7 +29,7 @@ fn main() {
     validate_overlay(&overlay, &catalog);
 
     let out = PathBuf::from(env::var("OUT_DIR").expect("OUT_DIR не задан")).join("operations.rs");
-    fs::write(&out, operations_rs(&catalog_raw, &overlay_raw))
+    fs::write(&out, generate(&catalog, &overlay))
         .expect("не удалось записать сгенерированные операции");
 }
 
@@ -152,6 +153,11 @@ fn validate_overlay(overlay: &serde_json::Value, catalog: &serde_json::Value) {
             panic!("{OVERLAY_PATH}: набор {slug} встречается в дополнении дважды");
         }
         slugs.push(slug);
+        for field in ["description", "description_ru"] {
+            if str_field(toolset, OVERLAY_PATH, field).trim().is_empty() {
+                panic!("{OVERLAY_PATH}: набор {slug}: пустое {field}");
+            }
+        }
     }
 
     let func_names: Vec<&str> = as_array(catalog, CATALOG_PATH, "funcs")
@@ -160,6 +166,7 @@ fn validate_overlay(overlay: &serde_json::Value, catalog: &serde_json::Value) {
         .collect();
 
     let operations = as_array(overlay, OVERLAY_PATH, "operations");
+    let mut tools: Vec<&str> = Vec::new();
     for operation in operations {
         let func = str_field(operation, OVERLAY_PATH, "func");
         if !func_names.contains(&func) {
@@ -193,6 +200,34 @@ fn validate_overlay(overlay: &serde_json::Value, catalog: &serde_json::Value) {
             panic!("{OVERLAY_PATH}: операция {func}: пустое summary");
         }
 
+        // У инструмента — имя в snake_case, уникальное, набор и описание на русском
+        // (по нему ищет `api_search`).
+        if access != "internal" {
+            let tool = str_field(operation, OVERLAY_PATH, "tool");
+            let valid = !tool.is_empty()
+                && tool.len() <= 64
+                && tool
+                    .chars()
+                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
+                && tool.starts_with(|c: char| c.is_ascii_lowercase());
+            if !valid {
+                panic!("{OVERLAY_PATH}: операция {func}: имя инструмента {tool} не в snake_case");
+            }
+            if tools.contains(&tool) {
+                panic!("{OVERLAY_PATH}: инструмент {tool} встречается дважды");
+            }
+            tools.push(tool);
+            if !toolset.is_string() {
+                panic!("{OVERLAY_PATH}: операция {func}: у инструмента нет набора");
+            }
+            if str_field(operation, OVERLAY_PATH, "summary_ru")
+                .trim()
+                .is_empty()
+            {
+                panic!("{OVERLAY_PATH}: операция {func}: пустое summary_ru");
+            }
+        }
+
         if let Some(confirm) = operation.get("confirm")
             && !confirm.is_boolean()
         {
@@ -203,16 +238,95 @@ fn validate_overlay(overlay: &serde_json::Value, catalog: &serde_json::Value) {
     }
 }
 
-/// Текст `$OUT_DIR/operations.rs`: сырые строки снимка в raw-строках Rust.
-fn operations_rs(catalog_raw: &str, overlay_raw: &str) -> String {
-    for (name, raw) in [("CATALOG_JSON", catalog_raw), ("OVERLAY_JSON", overlay_raw)] {
-        // Завершающая последовательность raw-строки не может встретиться в снимке
-        // с отступами; проверяем явно, чтобы сборка не прошла мимо искажённых данных.
-        if raw.contains("\"##") {
-            panic!("{name}: снимок содержит последовательность, недопустимую в raw-строке Rust");
-        }
+/// Текст `$OUT_DIR/operations.rs`: базовые адреса, наборы и операции. Строки
+/// выводятся через `{:?}` — это корректные строковые литералы Rust.
+fn generate(catalog: &serde_json::Value, overlay: &serde_json::Value) -> String {
+    let apis = catalog
+        .get("apis")
+        .and_then(|value| value.as_object())
+        .expect("apis проверен выше");
+    let base = |key: &str| {
+        apis.get(key)
+            .and_then(|value| value.as_str())
+            .unwrap_or_else(|| panic!("{CATALOG_PATH}: нет адреса apis.{key}"))
+            .trim_end_matches('/')
+            .to_owned()
+    };
+    let mut code = String::new();
+    code.push_str(&format!(
+        "/// Адрес биллинг-панели.\npub const BILLMGR_BASE_URL: &str = {:?};\n\n",
+        base("billmgr")
+    ));
+    code.push_str(&format!(
+        "/// Адрес VM-панели.\npub const VM_BASE_URL: &str = {:?};\n\n",
+        base("vm")
+    ));
+
+    code.push_str(
+        "/// Наборы инструментов в порядке дополнения.\npub static TOOLSETS: &[ToolsetDef] = &[\n",
+    );
+    for toolset in as_array(overlay, OVERLAY_PATH, "toolsets") {
+        code.push_str(&format!(
+            "    ToolsetDef {{ slug: {:?}, description: {:?}, description_ru: {:?} }},\n",
+            str_field(toolset, OVERLAY_PATH, "slug"),
+            str_field(toolset, OVERLAY_PATH, "description"),
+            str_field(toolset, OVERLAY_PATH, "description_ru"),
+        ));
     }
-    format!(
-        "pub const CATALOG_JSON: &str = r##\"{catalog_raw}\"##;\n\npub const OVERLAY_JSON: &str = r##\"{overlay_raw}\"##;\n"
-    )
+    code.push_str("];\n\n");
+
+    let funcs = as_array(catalog, CATALOG_PATH, "funcs");
+    code.push_str(
+        "/// Операции-инструменты в порядке дополнения; внутренних здесь нет.\npub static OPERATIONS: &[OperationDef] = &[\n",
+    );
+    for operation in as_array(overlay, OVERLAY_PATH, "operations") {
+        let access = str_field(operation, OVERLAY_PATH, "access");
+        if access == "internal" {
+            continue;
+        }
+        let name = str_field(operation, OVERLAY_PATH, "func");
+        let func = funcs
+            .iter()
+            .find(|func| str_field(func, CATALOG_PATH, "name") == name)
+            .expect("функция проверена выше");
+        let api = match str_field(func, CATALOG_PATH, "api") {
+            "billmgr" => "Api::Billmgr",
+            "vm" => "Api::Vm",
+            other => panic!("{CATALOG_PATH}: функция {name}: неизвестный api {other}"),
+        };
+        let access = match access {
+            "read" => "AccessLevel::Read",
+            "write" => "AccessLevel::Write",
+            _ => "AccessLevel::Destructive",
+        };
+        let mut params = String::new();
+        for param in as_array(func, CATALOG_PATH, "params") {
+            let location = match str_field(param, CATALOG_PATH, "location") {
+                "query" => "ParamLocation::Query",
+                "form" => "ParamLocation::Form",
+                "path" => "ParamLocation::Path",
+                _ => "ParamLocation::Body",
+            };
+            params.push_str(&format!(
+                "            ParamDef {{ name: {:?}, location: {location}, required: {}, description: {:?} }},\n",
+                str_field(param, CATALOG_PATH, "name"),
+                param.get("required").and_then(|value| value.as_bool()).unwrap_or(false),
+                param.get("description").and_then(|value| value.as_str()).unwrap_or(""),
+            ));
+        }
+        code.push_str(&format!(
+            "    OperationDef {{\n        tool_name: {:?},\n        func: {:?},\n        api: {api},\n        method: {:?},\n        path: {:?},\n        toolset: {:?},\n        access: {access},\n        confirm: {},\n        summary: {:?},\n        summary_ru: {:?},\n        description: {:?},\n        params: &[\n{params}        ],\n    }},\n",
+            str_field(operation, OVERLAY_PATH, "tool"),
+            name,
+            str_field(func, CATALOG_PATH, "method"),
+            str_field(func, CATALOG_PATH, "path"),
+            str_field(operation, OVERLAY_PATH, "toolset"),
+            operation.get("confirm").and_then(|value| value.as_bool()).unwrap_or(false),
+            str_field(operation, OVERLAY_PATH, "summary"),
+            str_field(operation, OVERLAY_PATH, "summary_ru"),
+            func.get("description").and_then(|value| value.as_str()).unwrap_or(""),
+        ));
+    }
+    code.push_str("];\n");
+    code
 }

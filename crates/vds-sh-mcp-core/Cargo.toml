@@ -8,16 +8,22 @@ repository.workspace = true
 rust-version.workspace = true
 
 [dependencies]
-rmcp = { version = "3.8.0", default-features = false, features = ["server"] }
+# Фильтр ответа `jq` (диалект jaq): без файлов, окружения и сети.
+jaq-core = "3.1.2"
+jaq-json = { version = "2.0.3", features = ["serde"] }
+jaq-std = "3.0.4"
+rmcp = { version = "3.12.1", default-features = false, features = ["server"] }
 serde.workspace = true
 serde_json.workspace = true
-# Реестр инструментов, сессии VM-панели и инструкции агенту.
-tokio = { version = "1.54.1", features = ["sync", "macros", "rt-multi-thread"] }
+# Процесс фильтра `jq`, таймауты, файлы `save_to`, сессии VM-панели.
+tokio = { version = "1.54.1", features = ["fs", "io-util", "macros", "process", "rt", "sync", "time"] }
 tracing.workspace = true
-vds-sh-api = { version = "0.2.1", path = "../vds-sh-api" }
+vds-sh-api = { version = "0.3.0", path = "../vds-sh-api" }
 
 [dev-dependencies]
-tokio = { version = "1.54.1", features = ["macros", "rt-multi-thread"] }
+rmcp = { version = "3.12.1", default-features = false, features = ["client", "server"] }
+tempfile = "3.27.0"
+tokio = { version = "1.54.1", features = ["io-util", "macros", "rt-multi-thread"] }
 wiremock = "0.6.5"
 
 [lints]

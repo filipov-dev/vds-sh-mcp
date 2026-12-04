@@ -15,7 +15,9 @@ pub enum BillmgrError {
     Network(String),
 
     /// Панель отклонила вход: неверный логин или пароль.
-    #[error("vds.sh rejected the login; check the login and password in `vds-sh-mcp ui`")]
+    #[error(
+        "vds.sh rejected the login; store the right login and password with `vds-sh-mcp auth login`"
+    )]
     AuthRejected,
 
     /// Сессия потеряна и не восстановилась даже после повторного входа.
@@ -23,7 +25,9 @@ pub enum BillmgrError {
     SessionExpired,
 
     /// В хранилище нет учётных данных профиля.
-    #[error("no credentials are stored for profile `{profile}`; set them in `vds-sh-mcp ui`")]
+    #[error(
+        "no credentials are stored for profile `{profile}`; store them with `vds-sh-mcp auth login --profile {profile}`"
+    )]
     NoCredentials { profile: String },
 
     /// Системное хранилище учётных данных недоступно или запись повреждена.

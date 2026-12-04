@@ -2,15 +2,18 @@
   "toolsets": [
     {
       "slug": "servers",
-      "description": "VDS servers: billing list and card, VM panel card, power operations, rescue, reinstall"
+      "description": "VDS servers: billing list and card, VM panel card, power operations, rescue, reinstall",
+      "description_ru": "Серверы VDS: список и карточка в биллинге, панель VM, питание, восстановление, переустановка"
     },
     {
       "slug": "billing",
-      "description": "Billing: payments history, balance top-up"
+      "description": "Billing: payments history, balance top-up",
+      "description_ru": "Биллинг: история платежей, пополнение баланса"
     },
     {
       "slug": "orders",
-      "description": "Orders: tariff plans, order parameters and new server order"
+      "description": "Orders: tariff plans, order parameters and new server order",
+      "description_ru": "Заказы: тарифы, параметры заказа и заказ нового сервера"
     }
   ],
   "operations": [
@@ -30,136 +33,174 @@
     },
     {
       "func": "vds",
+      "tool": "list_servers",
       "toolset": "servers",
       "access": "read",
       "confirm": false,
-      "summary": "List VDS services in the billing panel"
+      "summary": "List VDS services in the billing panel",
+      "summary_ru": "Список VDS-серверов (услуг) в биллинге"
     },
     {
       "func": "vds.edit",
+      "tool": "get_server",
       "toolset": "servers",
       "access": "read",
       "confirm": false,
-      "summary": "Show the billing card of a VDS server"
+      "summary": "Show the billing card of a VDS server",
+      "summary_ru": "Карточка VDS-сервера в биллинге"
     },
     {
       "func": "service.history",
+      "tool": "get_server_history",
       "toolset": "servers",
       "access": "read",
       "confirm": false,
-      "summary": "Show the service history of a VDS server"
+      "summary": "Show the service history of a VDS server",
+      "summary_ru": "История услуги VDS-сервера: списания и события"
     },
     {
       "func": "service.ip",
+      "tool": "list_server_ips",
       "toolset": "servers",
       "access": "read",
       "confirm": false,
-      "summary": "Show the IP addresses of a VDS server"
+      "summary": "Show the IP addresses of a VDS server",
+      "summary_ru": "IP-адреса VDS-сервера"
     },
     {
       "func": "vds.delete",
+      "tool": "delete_server",
       "toolset": "servers",
       "access": "destructive",
       "confirm": true,
-      "summary": "Delete a VDS service in the billing panel"
+      "summary": "Delete a VDS service in the billing panel",
+      "summary_ru": "Удаление услуги VDS-сервера в биллинге"
     },
     {
       "func": "vm.list",
+      "tool": "list_vms",
       "toolset": "servers",
       "access": "read",
       "confirm": false,
-      "summary": "List virtual machines in the VM panel with uuids"
+      "summary": "List virtual machines in the VM panel with uuids",
+      "summary_ru": "Список виртуальных машин в панели VM с uuid"
     },
     {
       "func": "vm.card",
+      "tool": "get_vm",
       "toolset": "servers",
       "access": "read",
       "confirm": false,
-      "summary": "Show a virtual machine: status, template, ISO, rescue mode"
+      "summary": "Show a virtual machine: status, template, ISO, rescue mode",
+      "summary_ru": "Виртуальная машина: состояние, шаблон, ISO, режим восстановления"
     },
     {
       "func": "vm.events",
+      "tool": "list_vm_events",
       "toolset": "servers",
       "access": "read",
       "confirm": false,
-      "summary": "Show the event log of a virtual machine"
+      "summary": "Show the event log of a virtual machine",
+      "summary_ru": "Журнал событий виртуальной машины"
     },
     {
       "func": "vm.metrics",
+      "tool": "get_vm_metrics",
       "toolset": "servers",
       "access": "read",
       "confirm": false,
-      "summary": "Show resource metrics of a virtual machine"
+      "summary": "Show resource metrics of a virtual machine",
+      "summary_ru": "Метрики ресурсов виртуальной машины"
     },
     {
       "func": "vm.restart",
+      "tool": "restart_vm",
       "toolset": "servers",
       "access": "write",
       "confirm": false,
-      "summary": "Restart a virtual machine"
+      "summary": "Restart a virtual machine",
+      "summary_ru": "Перезагрузка виртуальной машины"
     },
     {
       "func": "vm.shutdown-acpi",
+      "tool": "shutdown_vm",
       "toolset": "servers",
       "access": "write",
       "confirm": false,
-      "summary": "Graceful ACPI shutdown of a virtual machine"
+      "summary": "Graceful ACPI shutdown of a virtual machine",
+      "summary_ru": "Мягкое выключение виртуальной машины (ACPI)"
     },
     {
       "func": "vm.shutdown-quick",
+      "tool": "power_off_vm",
       "toolset": "servers",
       "access": "write",
       "confirm": false,
-      "summary": "Quick (hard) shutdown of a virtual machine"
+      "summary": "Quick (hard) shutdown of a virtual machine",
+      "summary_ru": "Жёсткое выключение виртуальной машины"
     },
     {
       "func": "vm.rescue",
+      "tool": "toggle_vm_rescue",
       "toolset": "servers",
       "access": "write",
       "confirm": false,
-      "summary": "Toggle rescue mode of a virtual machine"
+      "summary": "Toggle rescue mode of a virtual machine",
+      "summary_ru": "Включение и выключение режима восстановления (rescue) машины"
     },
     {
       "func": "vm.reinstall",
+      "tool": "reinstall_vm",
       "toolset": "servers",
       "access": "destructive",
       "confirm": true,
-      "summary": "Reinstall the operating system of a virtual machine"
+      "summary": "Reinstall the operating system of a virtual machine",
+      "summary_ru": "Переустановка операционной системы машины"
     },
     {
       "func": "payment",
+      "tool": "list_payments",
       "toolset": "billing",
       "access": "read",
       "confirm": false,
-      "summary": "List payments with pagination"
+      "summary": "List payments with pagination",
+      "summary_ru": "История платежей аккаунта"
     },
     {
       "func": "payment.add",
+      "tool": "create_payment",
       "toolset": "billing",
       "access": "write",
       "confirm": false,
-      "summary": "Create a balance top-up and get a payment link"
+      "summary": "Create a balance top-up and get a payment link",
+      "summary_ru": "Пополнение баланса: платёж и ссылка на оплату"
     },
     {
       "func": "order",
+      "tool": "list_tariffs",
       "toolset": "orders",
       "access": "read",
       "confirm": false,
-      "summary": "List tariff plans available for ordering"
+      "summary": "List tariff plans available for ordering",
+      "summary_ru": "Тарифы, доступные для заказа"
     },
     {
       "func": "v2.vds.order.param",
+      "tool": "get_order_params",
       "toolset": "orders",
       "access": "read",
       "confirm": false,
-      "summary": "Show order form parameters of a tariff plan"
+      "summary": "Show order form parameters of a tariff plan",
+      "summary_ru": "Параметры заказа тарифа: дата-центр, период"
     },
     {
       "func": "vds.order",
+      "tool": "order_server",
       "toolset": "orders",
       "access": "write",
       "confirm": false,
-      "summary": "Order a new VDS server on a tariff plan"
+      "summary": "Order a new VDS server on a tariff plan",
+      "summary_ru": "Заказ нового VDS-сервера по тарифу"
     }
   ]
 }

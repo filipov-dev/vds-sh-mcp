@@ -1,33 +1,35 @@
-//! Проверки снимка спецификации через сгенерированные операции.
+//! Проверки снимка спецификации через сгенерированную таблицу операций.
 //!
 //! Состав и атрибуты операций снимка фиксируются здесь: от них зависит реестр
 //! MCP-инструментов и модель доступа. Ссылки операций на функции каталога и
 //! наборы инструментов дополнительно проверяет сборка (`build.rs`).
 
-use vds_sh_api::generated::operations;
-use vds_sh_api::spec::load_overlay;
+use vds_sh_api::spec::{AccessLevel, Api, ParamLocation, find, operations, toolsets};
 
-/// Аутентификация — внутренняя операция: в MCP-инструменты не превращается.
+/// Внутренние функции (вход и открытие сессии VM-панели) инструментами не становятся.
 #[test]
-fn auth_is_not_an_operation() {
-    let operations = operations();
-    assert!(!operations.is_empty());
-    assert!(
-        operations
-            .iter()
-            .all(|(operation, _)| operation.func != "auth"),
-        "auth не должен становиться MCP-инструментом"
-    );
+fn internal_funcs_are_not_operations() {
+    assert!(!operations().is_empty());
+    for func in ["logon", "auth", "gotoserver"] {
+        assert!(
+            operations().iter().all(|op| op.func != func),
+            "{func} не должен становиться MCP-инструментом"
+        );
+    }
 }
 
-/// У каждой операции непустое описание — оно становится описанием MCP-инструмента.
+/// У каждой операции есть описания на обоих языках и имя в snake_case.
 #[test]
-fn every_operation_has_summary() {
-    for (operation, _) in operations() {
+fn every_operation_is_described() {
+    for op in operations() {
+        assert!(!op.summary.trim().is_empty(), "{}", op.func);
+        assert!(!op.summary_ru.trim().is_empty(), "{}", op.func);
         assert!(
-            !operation.summary.trim().is_empty(),
-            "пустое summary у операции {}",
-            operation.func
+            op.tool_name
+                .chars()
+                .all(|c| c.is_ascii_lowercase() || c == '_'),
+            "{}",
+            op.tool_name
         );
     }
 }
@@ -35,30 +37,10 @@ fn every_operation_has_summary() {
 /// Разрушающие операции переустановки ОС и удаления сервера требуют подтверждения.
 #[test]
 fn destructive_operations_require_confirm() {
-    let operations = operations();
-    for func in ["vm.reinstall", "vds.delete"] {
-        let (operation, _) = operations
-            .iter()
-            .find(|(operation, _)| operation.func == func)
-            .unwrap_or_else(|| panic!("операции {func} нет среди операций"));
-        assert!(
-            operation.confirm,
-            "операция {func} должна требовать confirm: true"
-        );
-    }
-}
-
-/// Внутренние операции не попадают в инструменты: auth и gotoserver — служебные
-/// функции обеих сущностей.
-#[test]
-fn internal_funcs_are_not_operations() {
-    for func in ["auth", "gotoserver"] {
-        assert!(
-            operations()
-                .iter()
-                .all(|(operation, _)| operation.func != func),
-            "{func} не должен становиться MCP-инструментом"
-        );
+    for name in ["reinstall_vm", "delete_server"] {
+        let op = find(name).unwrap_or_else(|| panic!("операции {name} нет"));
+        assert_eq!(op.access, AccessLevel::Destructive, "{name}");
+        assert!(op.confirm, "операция {name} должна требовать confirm: true");
     }
 }
 
@@ -66,21 +48,17 @@ fn internal_funcs_are_not_operations() {
 /// для открытия сессии панели.
 #[test]
 fn vm_operations_carry_elid_and_uuid_path() {
-    for (operation, func) in operations() {
-        if operation.func != "vm.list" && !operation.func.starts_with("vm.") {
-            continue;
-        }
-        assert_eq!(func.api, vds_sh_api::spec::Api::Vm, "{}", operation.func);
+    for op in operations().iter().filter(|op| op.api == Api::Vm) {
         assert!(
-            func.param("elid").is_some_and(|param| param.required),
+            op.param("elid").is_some_and(|param| param.required),
             "у {} нет обязательного elid",
-            operation.func
+            op.func
         );
-        if operation.func != "vm.list" {
-            assert!(
-                func.path.contains("{uuid}"),
-                "в пути {} нет подстановки uuid",
-                func.path
+        if op.func != "vm.list" {
+            assert!(op.path.contains("{uuid}"), "{}", op.path);
+            assert_eq!(
+                op.param("uuid").map(|param| param.location),
+                Some(ParamLocation::Path)
             );
         }
     }
@@ -89,21 +67,12 @@ fn vm_operations_carry_elid_and_uuid_path() {
 /// Каждая операция принадлежит существующему набору инструментов.
 #[test]
 fn every_operation_references_existing_toolset() {
-    let overlay = load_overlay();
-    let slugs: Vec<&str> = overlay
-        .toolsets
-        .iter()
-        .map(|toolset| toolset.slug.as_str())
-        .collect();
-    for (operation, _) in operations() {
-        let toolset = operation
-            .toolset
-            .as_deref()
-            .unwrap_or_else(|| panic!("у операции {} нет набора инструментов", operation.func));
+    for op in operations() {
         assert!(
-            slugs.contains(&toolset),
-            "операция {}: набора {toolset} нет в дополнении",
-            operation.func
+            toolsets().iter().any(|toolset| toolset.slug == op.toolset),
+            "операция {}: набора {} нет",
+            op.func,
+            op.toolset
         );
     }
 }

@@ -1,116 +1,83 @@
 //! `vds-sh-mcp serve` — MCP-сервер по stdio.
 //!
-//! Модель прав соседних серверов: у `serve` нет флагов доступа вовсе. Права берутся
-//! из профиля (`profiles.toml`) и урезаются до одобренных на macOS (mcp-kit); флагов,
-//! расширяющих или сужающих доступ, нет — уровень меняется только в `vds-sh-mcp ui`.
+//! stdout занят протоколом MCP, всё остальное (логи, ошибки запуска) — только в stderr.
+//! Параметр один — профиль. Учётные данные берутся из системного хранилища по профилю,
+//! остальное — настройки профиля, которые меняет `vds-sh-mcp ui`. Права на macOS действуют,
+//! только если их одобрил владелец ([`mcp_kit::approval`]). Сборка сервера ([`Setup`]) общая
+//! со `call` и `ui`, проверка настроек ([`check_config`]) — с `ui`.
 //!
-//! Учётные данные при старте не проверяются: вход происходит при первом вызове
-//! инструмента. Вызов без учётных данных возвращает `isError` с подсказкой про
-//! `vds-sh-mcp ui`. Клиентов два — billmgr и VM-панель; адреса обоих берутся из
-//! снимка спецификации.
+//! Учётные данные при старте не проверяются: вход происходит при первом вызове инструмента.
+//! Вызов без учётных данных возвращает `isError` с подсказкой про `vds-sh-mcp auth login`.
 
-use std::collections::HashSet;
+use std::path::Path;
 use std::sync::Arc;
+use std::time::Duration;
 
-use anyhow::Context;
+use anyhow::{Context, anyhow, bail};
 use clap::Args;
-use mcp_kit::approval::{self, ApprovalState};
-use rmcp::model::{
-    CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, Implementation,
-    ListToolsResult, PaginatedRequestParams, ServerCapabilities, ServerConfig, Tool,
-};
-use rmcp::service::RequestContext;
+use mcp_kit::approval::{self, ApprovalState, ApprovalStore};
+use mcp_kit::settings::{Limits, ProfileConfig};
+use rmcp::ServiceExt;
 use rmcp::transport::stdio;
-use rmcp::{ErrorData, RoleServer, ServerHandler, ServiceExt};
-use serde_json::Value;
-use vds_sh_api::client::{BillmgrClient, DEFAULT_MAX_RESPONSE_BYTES};
+use tracing_subscriber::EnvFilter;
+use vds_sh_api::client::BillmgrClient;
 use vds_sh_api::credentials::{CredentialStore, KeyringStore};
-use vds_sh_api::spec::{AccessLevel, Api};
+use vds_sh_api::spec::{AccessLevel, BILLMGR_BASE_URL, VM_BASE_URL};
 use vds_sh_api::vm::VmClient;
-use vds_sh_mcp_core::instructions::SERVER_INSTRUCTIONS;
-use vds_sh_mcp_core::registry::{ToolClients, build_tools, run_operation};
+use vds_sh_mcp_core::jq::FILTER_INPUT_LIMIT;
+use vds_sh_mcp_core::{FilePolicy, JqRunner, ServerOptions, ToolClients, ToolRegistry, VdsServer};
 
-use crate::profiles;
+use crate::cli::jq_worker;
+use crate::clients::EXE_STEM;
+use crate::profiles::{DEFAULT_PROFILE, Profile, ProfileRepo};
 
-/// Имя бинарника: из него mcp-kit строит сервис хранилища одобрений (`*.access`).
-pub(crate) const BIN_NAME: &str = "vds-sh-mcp";
-
-/// Адрес биллинг-панели по умолчанию: используется в TUI для проверочного входа,
-/// когда снимок ещё не загружен. Рабочие адреса сервер берёт из снимка.
-pub(crate) const CABINET_BASE_URL: &str = "https://my.vds.sh";
+/// Переменная с фильтром логов; действует, если он не задан в настройках.
+pub const LOG_ENV: &str = "VDS_SH_MCP_LOG";
+/// Фильтр логов, если его не задают ни настройки, ни [`LOG_ENV`], ни `RUST_LOG`.
+pub const DEFAULT_LOG_LEVEL: &str = "warn";
 
 #[derive(Debug, Args)]
-pub struct ServeArgs {
-    /// Profile with the credentials and access [default: default].
-    #[arg(long, default_value = profiles::DEFAULT_PROFILE)]
-    pub profile: String,
-}
+#[command(after_help = "\
+The server takes the cabinet login and password of the profile from the system keychain \
+(store them with `vds-sh-mcp auth login` or `vds-sh-mcp connect`) and the settings of the \
+profile from profiles.toml. The settings are changed only in `vds-sh-mcp ui` and take effect \
+after the MCP client restarts; `vds-sh-mcp auth status` shows them.
 
-/// Адреса сущностей кабинета из снимка спецификации.
-fn cabinet_bases() -> anyhow::Result<(String, String)> {
-    let catalog = vds_sh_api::spec::load_catalog();
-    Ok((
-        catalog.base_of(Api::Billmgr).to_owned(),
-        catalog.base_of(Api::Vm).to_owned(),
-    ))
+Access: a new profile is read-only. The access level and the extra directories for local files \
+are protected: on macOS they take effect only after the owner approved them on this Mac (`ui` \
+asks for Touch ID or the macOS password). Without the approval the server runs read-only and \
+says so in stderr. Tools above the access level are not registered; `api_request` refuses \
+requests above it.
+
+Toolsets: without a choice in the profile all toolsets are enabled (see `vds-sh-mcp toolsets`).
+
+Credentials: fields that look like credentials (passwords, session ids, cookies) are replaced \
+with \"[redacted]\" in every tool response.
+
+Local files: `save_to` must point inside the server's working directory (unless it is the \
+filesystem root or the home directory), the system temp directory, or an extra directory of \
+the profile.
+
+Logs go to stderr (stdout carries the MCP protocol). The filter comes from the settings, \
+otherwise from VDS_SH_MCP_LOG, otherwise from RUST_LOG, otherwise it is `warn`.")]
+pub struct ServeArgs {
+    /// Profile with the credentials and the settings of the server [default: default].
+    #[arg(long)]
+    pub profile: Option<String>,
 }
 
 pub async fn run(args: ServeArgs) -> anyhow::Result<()> {
-    profiles::validate_profile_name(&args.profile)?;
-    let stored = profiles::Profiles::load()?;
-    let settings = stored.settings(&args.profile);
-
-    // Права профиля, урезанные до одобренных (macOS). Запроса флагов нет: сервер
-    // работает ровно с правами профиля.
-    let approvals = approval::platform_store(BIN_NAME);
-    let resolved = approval::resolve_with(
-        approvals.as_deref(),
-        &args.profile,
-        &settings.access,
-        &mcp_kit::AccessRequest::default(),
-    )
-    .map_err(|err| {
-        anyhow::anyhow!(
-            "{err}. The access of profile `{}` is changed with `vds-sh-mcp ui`",
-            args.profile
-        )
-    })?;
-    if !resolved.verified.is_effective()
-        && !matches!(resolved.verified.state, ApprovalState::ReadOnly)
-    {
-        eprintln!(
-            "vds-sh-mcp: the access of profile `{}` is not fully approved on this Mac: \
-             running with the approved subset only; approve it in `vds-sh-mcp ui`",
-            args.profile
-        );
-    }
-    let level = api_level(resolved.access.level);
-    let toolsets = settings.toolsets_for_registry();
-
-    let (billmgr_base, vm_base) = cabinet_bases()?;
-    let billmgr = BillmgrClient::new(
-        billmgr_base.parse().context("billmgr base URL")?,
-        Arc::new(KeyringStore) as Arc<dyn CredentialStore>,
-        args.profile.clone(),
-        DEFAULT_MAX_RESPONSE_BYTES,
-    )?;
-    let vm = VmClient::new(
-        vm_base.parse().context("VM panel base URL")?,
-        DEFAULT_MAX_RESPONSE_BYTES,
-    )?;
+    let profile = args.profile.as_deref().unwrap_or(DEFAULT_PROFILE);
+    let setup = Setup::start(profile)?;
     tracing::info!(
-        profile = %args.profile,
-        access = ?level,
-        toolsets = ?toolsets,
-        "starting the MCP server"
+        profile,
+        access = ?setup.options.max_access,
+        toolsets = ?setup.options.toolsets,
+        roots = %setup.files.describe_roots(),
+        "запуск MCP-сервера vds.sh"
     );
-
-    let server = VdsServer::new(
-        ToolClients::new(Arc::new(billmgr), Arc::new(vm)),
-        level,
-        toolsets,
-    );
-    let running = server
+    let running = setup
+        .server()?
         .serve(stdio())
         .await
         .context("MCP initialization over stdio failed")?;
@@ -118,7 +85,167 @@ pub async fn run(args: ServeArgs) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Уровень ядра из уровня mcp-kit (в снимке есть ещё `internal`, в профиле — нет).
+/// Фильтр логов: из настроек, иначе [`LOG_ENV`], иначе `RUST_LOG`, иначе
+/// [`DEFAULT_LOG_LEVEL`].
+fn log_filter(level: Option<&str>) -> anyhow::Result<EnvFilter> {
+    match level {
+        Some(level) => {
+            EnvFilter::try_new(level).map_err(|err| anyhow!("invalid `log_level` `{level}`: {err}"))
+        }
+        None => Ok(EnvFilter::try_from_env(LOG_ENV)
+            .or_else(|_| EnvFilter::try_from_default_env())
+            .unwrap_or_else(|_| EnvFilter::new(DEFAULT_LOG_LEVEL))),
+    }
+}
+
+/// Логи — только в stderr: stdout занят протоколом MCP. `level` — фильтр из настроек.
+pub fn init_logging(level: Option<&str>) -> anyhow::Result<()> {
+    // Повторная инициализация (тесты) не ошибка: остаётся первый подписчик.
+    let _ = tracing_subscriber::fmt()
+        .with_writer(std::io::stderr)
+        .with_env_filter(log_filter(level)?)
+        .try_init();
+    Ok(())
+}
+
+/// Проверяет настройки профиля так же, как запуск сервера: без учётных данных, сети и
+/// одобрения. Возвращает настройки ядра (без jq и профиля).
+pub fn check_config(config: &ProfileConfig) -> anyhow::Result<ServerOptions> {
+    config.validate().map_err(|err| anyhow!(err))?;
+    if !config.tools_file.is_empty() {
+        bail!(
+            "custom tools files are not supported by {EXE_STEM}: remove them; use `api_request` \
+             for panel functions without a tool"
+        );
+    }
+    if config.dynamic_toolsets {
+        bail!(
+            "toolsets on demand are not supported by {EXE_STEM}: it has few tools, choose the \
+             toolsets instead"
+        );
+    }
+    log_filter(config.limits.log_level.as_deref())?;
+    let access = config.access.canonicalized()?;
+    FilePolicy::new(&access.allow_path).map_err(|err| anyhow!(err))?;
+    let options = ServerOptions {
+        max_access: api_level(config.access.level),
+        toolsets: (!config.toolsets.is_empty()).then(|| config.toolsets.clone()),
+        max_response_bytes: config.limits.response_bytes(),
+        ..ServerOptions::default()
+    };
+    ToolRegistry::new(&options).map_err(|err| anyhow!(err))?;
+    Ok(options)
+}
+
+/// Всё, из чего собирается сервер профиля: настройки ядра, политика файлов, адреса панелей,
+/// пределы и хранилище учётных данных. Общая сборка для `serve`, `call` и `ui`.
+pub struct Setup {
+    pub profile: String,
+    pub options: ServerOptions,
+    pub files: FilePolicy,
+    pub billmgr_url: String,
+    pub vm_url: String,
+    pub limits: Limits,
+    pub store: Arc<dyn CredentialStore>,
+    /// Предупреждения для stderr: права профиля урезаны до одобренных (macOS).
+    pub warnings: Vec<String>,
+}
+
+impl Setup {
+    /// Начало `serve` и `call`: настройки профиля, логи по ним, сборка сервера и
+    /// предупреждения в stderr.
+    pub fn start(profile: &str) -> anyhow::Result<Self> {
+        let repo = ProfileRepo::open_default();
+        let settings = repo.settings(profile)?;
+        init_logging(settings.log_level.as_deref()).with_context(|| settings_error(profile))?;
+        let approvals = approval::platform_store(EXE_STEM);
+        let setup = Self::load(
+            profile,
+            &settings,
+            Arc::new(KeyringStore),
+            approvals.as_deref(),
+        )?;
+        for warning in &setup.warnings {
+            eprintln!("{EXE_STEM}: {warning}");
+        }
+        Ok(setup)
+    }
+
+    /// Собирает сервер профиля `profile` с настройками `settings`: одобренные права — из
+    /// `approvals` (`None` — платформа без одобрения), учётные данные — из `store` (читаются
+    /// при первом вызове инструмента).
+    pub fn load(
+        profile: &str,
+        settings: &Profile,
+        store: Arc<dyn CredentialStore>,
+        approvals: Option<&dyn ApprovalStore>,
+    ) -> anyhow::Result<Self> {
+        let invalid = || settings_error(profile);
+        let mut config = settings.config();
+        let verified =
+            approval::verify(approvals, profile, &config.access).with_context(invalid)?;
+        let warnings = verified.warning(EXE_STEM, profile).into_iter().collect();
+        // Дальше действуют только одобренные права.
+        config.access = verified.effective;
+        let files = FilePolicy::with_defaults(&config.access.allow_path)
+            .map_err(|err| anyhow!(err))
+            .with_context(invalid)?;
+        let mut options = check_config(&config).with_context(invalid)?;
+        options.profile = profile.to_owned();
+        // Фильтры `jq` запускает та же версия бинарника, что и сервер.
+        options.jq = jq_runner(std::env::current_exe().ok().as_deref());
+        Ok(Self {
+            profile: profile.to_owned(),
+            options,
+            files,
+            billmgr_url: BILLMGR_BASE_URL.to_owned(),
+            vm_url: VM_BASE_URL.to_owned(),
+            limits: config.limits,
+            store,
+            warnings,
+        })
+    }
+
+    /// Сервер MCP с этими настройками.
+    pub fn server(self) -> anyhow::Result<VdsServer> {
+        let timeout = Duration::from_secs(self.limits.timeout_secs());
+        // Ответ панели читается до предела фильтра: `jq` нужен JSON целиком, а предел ответа
+        // агенту действует на результат (`max_response_bytes`).
+        let billmgr = BillmgrClient::with_timeout(
+            self.billmgr_url.parse().context("billing panel URL")?,
+            self.store,
+            self.profile,
+            FILTER_INPUT_LIMIT,
+            timeout,
+        )?;
+        let vm = VmClient::with_timeout(
+            self.vm_url.parse().context("VM panel URL")?,
+            FILTER_INPUT_LIMIT,
+            timeout,
+        )?;
+        let clients = ToolClients::new(Arc::new(billmgr), Arc::new(vm));
+        VdsServer::new(clients, self.options, self.files).map_err(|err| anyhow!(err))
+    }
+}
+
+/// Фильтры `jq` — в дочернем процессе `vds-sh-mcp jq-worker`; без пути к бинарнику — в
+/// потоке этого процесса.
+pub fn jq_runner(exe: Option<&Path>) -> JqRunner {
+    match exe {
+        Some(exe) => JqRunner::subprocess(exe, [jq_worker::SUBCOMMAND]),
+        None => JqRunner::in_process(),
+    }
+}
+
+/// Что делать, если сервер не запускается из-за настроек профиля.
+fn settings_error(profile: &str) -> String {
+    format!(
+        "the server cannot start with the settings of profile `{profile}`; check them in \
+         `{EXE_STEM} ui`"
+    )
+}
+
+/// Уровень доступа ядра по уровню из `mcp-kit`.
 pub fn api_level(level: mcp_kit::AccessLevel) -> AccessLevel {
     match level {
         mcp_kit::AccessLevel::Read => AccessLevel::Read,
@@ -127,201 +254,70 @@ pub fn api_level(level: mcp_kit::AccessLevel) -> AccessLevel {
     }
 }
 
-/// MCP-сервер: инструменты из снимка с учётом прав, вызовы через клиентов кабинета.
-pub struct VdsServer {
-    clients: Arc<ToolClients>,
-    /// Зарегистрированные инструменты: уровень и наборы применены при сборке.
-    tools: Vec<Tool>,
-    tool_names: HashSet<String>,
-    /// Текст инструкций агенту из ядра.
-    instructions: &'static str,
-}
-
-impl VdsServer {
-    pub fn new(clients: ToolClients, level: AccessLevel, toolsets: Option<Vec<String>>) -> Self {
-        let tools = build_tools(level, toolsets.as_deref());
-        let tool_names = tools.iter().map(|tool| tool.name.to_string()).collect();
-        Self {
-            clients: Arc::new(clients),
-            tools,
-            tool_names,
-            instructions: SERVER_INSTRUCTIONS,
+/// Состояние одобрения прав для `auth status`.
+pub fn approval_text(state: &ApprovalState) -> String {
+    match state {
+        ApprovalState::NotRequired => "not used on this platform".to_owned(),
+        ApprovalState::ReadOnly => "not needed (read-only)".to_owned(),
+        ApprovalState::Approved => "approved on this Mac".to_owned(),
+        ApprovalState::Missing => "not approved on this Mac: running read-only".to_owned(),
+        ApprovalState::Exceeds { approved } => {
+            format!("only `{}` is approved on this Mac", approved.summary())
         }
+        ApprovalState::Unavailable(reason) => format!("cannot read the keychain: {reason}"),
     }
-}
-
-impl ServerHandler for VdsServer {
-    fn get_info(&self) -> ServerConfig {
-        let capabilities = ServerCapabilities::builder().enable_tools().build();
-        ServerConfig::new(capabilities)
-            .with_server_info(
-                Implementation::new(BIN_NAME, env!("CARGO_PKG_VERSION")).with_title("vds.sh"),
-            )
-            .with_instructions(self.instructions)
-    }
-
-    async fn list_tools(
-        &self,
-        _request: Option<PaginatedRequestParams>,
-        _context: RequestContext<RoleServer>,
-    ) -> Result<ListToolsResult, ErrorData> {
-        Ok(ListToolsResult::with_all_items(self.tools.clone()))
-    }
-
-    async fn call_tool(
-        &self,
-        request: CallToolRequestParams,
-        _context: RequestContext<RoleServer>,
-    ) -> Result<CallToolResponse, ErrorData> {
-        if !self.tool_names.contains(request.name.as_ref()) {
-            return Err(ErrorData::invalid_params(
-                format!(
-                    "unknown tool `{}`: it is not registered on this server",
-                    request.name
-                ),
-                None,
-            ));
-        }
-        let args = request.arguments.unwrap_or_default();
-        let result = match run_operation(&self.clients, &request.name, &args).await {
-            Ok(value) => CallToolResult::success(vec![ContentBlock::text(value_to_text(&value))]),
-            Err(message) => {
-                // Нет учётных данных — отдельная подсказка про TUI.
-                if message.contains("no credentials are stored") {
-                    CallToolResult::error(vec![ContentBlock::text(format!(
-                        "{message}: run `vds-sh-mcp ui` to enter the cabinet login and password"
-                    ))])
-                } else {
-                    CallToolResult::error(vec![ContentBlock::text(message)])
-                }
-            }
-        };
-        Ok(result.into())
-    }
-
-    fn get_tool(&self, _name: &str) -> Option<Tool> {
-        // Аргументы проверяет `run_operation` с понятными агенту сообщениями;
-        // проверку схемы на стороне rmcp не включаем.
-        None
-    }
-}
-
-/// JSON ответа одной строкой: агенту уходит компактный текст.
-fn value_to_text(value: &Value) -> String {
-    serde_json::to_string(value).unwrap_or_else(|_| value.to_string())
 }
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use mcp_kit::AccessLevel as KitAccessLevel;
+    use mcp_kit::ProfileAccess;
     use vds_sh_api::credentials::InMemoryStore;
 
-    fn server_with(level: AccessLevel) -> VdsServer {
-        let billmgr = BillmgrClient::new(
-            "https://example.org".parse().unwrap(),
-            Arc::new(InMemoryStore::new()) as Arc<dyn vds_sh_api::credentials::CredentialStore>,
-            "default".to_owned(),
-            DEFAULT_MAX_RESPONSE_BYTES,
-        )
-        .unwrap();
-        let vm = VmClient::new(
-            "https://example.org".parse().unwrap(),
-            DEFAULT_MAX_RESPONSE_BYTES,
-        )
-        .unwrap();
-        VdsServer::new(
-            ToolClients::new(Arc::new(billmgr), Arc::new(vm)),
-            level,
-            None,
-        )
-    }
+    use super::*;
 
-    #[tokio::test]
-    async fn handshake_lists_read_tools() {
-        let server = server_with(AccessLevel::Read);
-        let (server_io, client_io) = tokio::io::duplex(256 * 1024);
-        let handle = tokio::spawn(async move {
-            let running = server.serve(server_io).await.unwrap();
-            let _ = running.waiting().await;
-        });
-        let client = ().serve(client_io).await.unwrap();
-        let tools = client.list_all_tools().await.unwrap();
-        let names: Vec<String> = tools.iter().map(|tool| tool.name.to_string()).collect();
-        assert!(names.contains(&"vds".to_owned()), "tools: {names:?}");
-        assert!(names.contains(&"payment".to_owned()), "tools: {names:?}");
-        assert!(names.contains(&"vm-list".to_owned()), "tools: {names:?}");
+    #[test]
+    fn check_config_rejects_what_the_server_does_not_support() {
+        let ok = Profile::default().config();
+        assert_eq!(check_config(&ok).unwrap().max_access, AccessLevel::Read);
+
+        let mut config = ok.clone();
+        config.toolsets = vec!["nope".into()];
         assert!(
-            !names.contains(&"vm-restart".to_owned()),
-            "tools: {names:?}"
+            check_config(&config)
+                .unwrap_err()
+                .to_string()
+                .contains("nope")
         );
-        drop(client);
-        handle.await.unwrap();
+
+        let mut config = ok.clone();
+        config.tools_file = vec![std::env::temp_dir().join("tools.toml")];
+        let err = check_config(&config).unwrap_err().to_string();
+        assert!(err.contains("custom tools"), "{err}");
+
+        let mut config = ok.clone();
+        config.dynamic_toolsets = true;
+        assert!(check_config(&config).is_err());
+
+        let mut config = ok;
+        config.limits.log_level = Some("[[[".into());
+        assert!(check_config(&config).is_err());
     }
 
-    #[tokio::test]
-    async fn call_without_credentials_suggests_ui() {
-        let server = server_with(AccessLevel::Read);
-        let (server_io, client_io) = tokio::io::duplex(256 * 1024);
-        let handle = tokio::spawn(async move {
-            let running = server.serve(server_io).await.unwrap();
-            let _ = running.waiting().await;
-        });
-        let client = ().serve(client_io).await.unwrap();
-        let result = client
-            .call_tool(CallToolRequestParams::new("vds"))
-            .await
-            .unwrap();
-        assert_eq!(result.is_error, Some(true), "{result:?}");
-        let text = result.content[0].as_text().unwrap().text.clone();
-        assert!(text.contains("vds-sh-mcp ui"), "text: {text}");
-        drop(client);
-        handle.await.unwrap();
-    }
-
-    #[tokio::test]
-    async fn destructive_requires_confirm_at_level() {
-        let server = server_with(api_level(KitAccessLevel::Destructive));
-        let (server_io, client_io) = tokio::io::duplex(256 * 1024);
-        let handle = tokio::spawn(async move {
-            let running = server.serve(server_io).await.unwrap();
-            let _ = running.waiting().await;
-        });
-        let client = ().serve(client_io).await.unwrap();
-        let result = client
-            .call_tool(
-                CallToolRequestParams::new("vds-delete").with_arguments(
-                    serde_json::json!({ "elid": "1" })
-                        .as_object()
-                        .cloned()
-                        .unwrap(),
-                ),
-            )
-            .await
-            .unwrap();
-        assert_eq!(result.is_error, Some(true), "{result:?}");
-        let text = result.content[0].as_text().unwrap().text.clone();
-        assert!(text.contains("confirm"), "text: {text}");
-        assert!(text.contains("nothing was executed"), "text: {text}");
-        drop(client);
-        handle.await.unwrap();
-    }
-
-    #[tokio::test]
-    async fn unknown_tool_is_protocol_error() {
-        let server = server_with(AccessLevel::Read);
-        let (server_io, client_io) = tokio::io::duplex(256 * 1024);
-        let handle = tokio::spawn(async move {
-            let running = server.serve(server_io).await.unwrap();
-            let _ = running.waiting().await;
-        });
-        let client = ().serve(client_io).await.unwrap();
-        let error = client
-            .call_tool(CallToolRequestParams::new("no-such"))
-            .await
-            .unwrap_err();
-        assert!(error.to_string().contains("unknown tool"), "error: {error}");
-        drop(client);
-        handle.await.unwrap();
+    #[test]
+    fn load_applies_only_approved_access() {
+        let settings = Profile {
+            access: ProfileAccess::new(mcp_kit::AccessLevel::Destructive, Vec::new()),
+            toolsets: vec!["billing".into()],
+            ..Profile::default()
+        };
+        // Без хранилища одобрений (Linux, Windows) права действуют как записаны.
+        let setup = Setup::load("work", &settings, Arc::new(InMemoryStore::new()), None).unwrap();
+        assert_eq!(setup.options.max_access, AccessLevel::Destructive);
+        assert_eq!(setup.options.toolsets, Some(vec!["billing".to_owned()]));
+        assert_eq!(setup.options.profile, "work");
+        assert!(setup.warnings.is_empty());
+        let server = setup.server().unwrap();
+        assert!(server.registry().get("delete_server").is_none());
+        assert!(server.registry().get("create_payment").is_some());
     }
 }

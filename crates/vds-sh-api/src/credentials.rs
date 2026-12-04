@@ -3,7 +3,8 @@
 //! Один профиль — один аккаунт vds.sh: логин и пароль существуют только в системном
 //! хранилище (Keychain на macOS, Credential Manager на Windows, Secret Service на Linux).
 //! Их нет ни в переменных окружения, ни в `.env`, ни в аргументах CLI и MCP-инструментов:
-//! записывает их только TUI (`vds-sh-mcp ui`).
+//! записывают их только команды `vds-sh-mcp auth login` и `vds-sh-mcp connect` (скрытый
+//! ввод в терминале).
 //!
 //! В одной записи хранилища лежит JSON `{"login": ..., "password": ...}`; учётная запись —
 //! `credentials:<профиль>` сервиса [`KEYRING_SERVICE`]. Двоеточий в именах профилей нет,
@@ -92,8 +93,8 @@ impl fmt::Display for VdsCredentials {
 pub enum CredentialError {
     /// Запись есть, но не разбирается (её изменили не через vds-sh-mcp).
     #[error(
-        "the stored credentials of profile `{profile}` are damaged; set them again in \
-         `vds-sh-mcp ui`"
+        "the stored credentials of profile `{profile}` are damaged; store them again \
+         with `vds-sh-mcp auth login --profile {profile}`"
     )]
     Damaged { profile: String },
     /// Системное хранилище недоступно (нет демона, сессии или доступа).

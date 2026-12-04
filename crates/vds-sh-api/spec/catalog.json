@@ -220,7 +220,7 @@
           "name": "uuid",
           "location": "path",
           "required": true,
-          "description": "Machine uuid from vm.list"
+          "description": "Machine uuid from list_vms (panel function vm.list)"
         }
       ],
       "description": "One virtual machine: status, template, custom ISO, rescue mode."
@@ -241,7 +241,7 @@
           "name": "uuid",
           "location": "path",
           "required": true,
-          "description": "Machine uuid from vm.list"
+          "description": "Machine uuid from list_vms (panel function vm.list)"
         }
       ],
       "description": "Restart the machine. The panel executes it immediately without a confirmation dialog (captured live)."
@@ -262,7 +262,7 @@
           "name": "uuid",
           "location": "path",
           "required": true,
-          "description": "Machine uuid from vm.list"
+          "description": "Machine uuid from list_vms (panel function vm.list)"
         }
       ],
       "description": "Graceful ACPI shutdown of the machine."
@@ -283,7 +283,7 @@
           "name": "uuid",
           "location": "path",
           "required": true,
-          "description": "Machine uuid from vm.list"
+          "description": "Machine uuid from list_vms (panel function vm.list)"
         }
       ],
       "description": "Quick (hard) shutdown of the machine."
@@ -304,7 +304,7 @@
           "name": "uuid",
           "location": "path",
           "required": true,
-          "description": "Machine uuid from vm.list"
+          "description": "Machine uuid from list_vms (panel function vm.list)"
         }
       ],
       "description": "Toggle rescue mode of the machine."
@@ -325,7 +325,7 @@
           "name": "uuid",
           "location": "path",
           "required": true,
-          "description": "Machine uuid from vm.list"
+          "description": "Machine uuid from list_vms (panel function vm.list)"
         },
         {
           "name": "template",
@@ -352,7 +352,7 @@
           "name": "uuid",
           "location": "path",
           "required": true,
-          "description": "Machine uuid from vm.list"
+          "description": "Machine uuid from list_vms (panel function vm.list)"
         }
       ],
       "description": "Event log of the machine."
@@ -373,7 +373,7 @@
           "name": "uuid",
           "location": "path",
           "required": true,
-          "description": "Machine uuid from vm.list"
+          "description": "Machine uuid from list_vms (panel function vm.list)"
         },
         {
           "name": "timeframe",
